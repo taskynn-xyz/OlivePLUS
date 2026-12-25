@@ -1,6 +1,6 @@
 # OlivePLUS
 <p align="center">
-  <img src="Olive/icons/oliveplus.png" alt="OlivePLUS" width="360">
+  <img src="banner.png" alt="OlivePLUS" width="1280">
 </p>
 
 <p align="center">
