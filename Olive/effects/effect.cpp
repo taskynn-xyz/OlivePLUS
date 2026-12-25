@@ -71,6 +71,8 @@
 #include "effects/internal/shapeeffect.h"
 #include "effects/internal/threedtransform.h"
 #include "effects/internal/cameraeffect.h"
+#include "effects/internal/ofxeffect.h"
+#include "effects/internal/maskeffect.h"
 
 QVector<EffectMeta> effects;
 
@@ -88,6 +90,7 @@ EffectPtr Effect::Create(Clip* c, const EffectMeta* em) {
     case EFFECT_INTERNAL_TONE: return std::make_shared<ToneEffect>(c, em);
     case EFFECT_INTERNAL_SHAKE: return std::make_shared<ShakeEffect>(c, em);
     case EFFECT_INTERNAL_CORNERPIN: return std::make_shared<CornerPinEffect>(c, em);
+    case EFFECT_INTERNAL_MASK: return std::make_shared<MaskEffect>(c, em);
     case EFFECT_INTERNAL_FILLLEFTRIGHT: return std::make_shared<FillLeftRightEffect>(c, em);
     case EFFECT_INTERNAL_VST: return std::make_shared<VSTHost>(c, em);
 #ifndef NOFREI0R
@@ -98,6 +101,7 @@ EffectPtr Effect::Create(Clip* c, const EffectMeta* em) {
     case EFFECT_INTERNAL_TRANSFORM_3D: return std::make_shared<ThreeDTransformEffect>(c, em);
     case EFFECT_INTERNAL_SHAPE: return std::make_shared<ShapeEffect>(c, em);
     case EFFECT_INTERNAL_CAMERA: return std::make_shared<CameraEffect>(c, em);
+    case EFFECT_INTERNAL_OFX: return std::make_shared<OfxEffect>(c, em);
     }
   } else if (!em->filename.isEmpty()) {
     // load effect from file
@@ -414,7 +418,7 @@ int Effect::gizmo_count() {
 void Effect::refresh() {}
 
 void Effect::FieldChanged() {
-  update_ui(false);
+  update_effect_ui();
 }
 
 void Effect::delete_self() {
@@ -434,7 +438,7 @@ void Effect::move_up() {
   command->to = command->from - 1;
   olive::UndoStack.push(command);
   panel_effect_controls->Reload();
-  panel_sequence_viewer->viewer_widget->frame_update();
+  update_effect_ui();
 }
 
 void Effect::move_down() {
@@ -449,7 +453,7 @@ void Effect::move_down() {
   command->to = command->from + 1;
   olive::UndoStack.push(command);
   panel_effect_controls->Reload();
-  panel_sequence_viewer->viewer_widget->frame_update();
+  update_effect_ui();
 }
 
 void Effect::save_to_file() {
@@ -498,7 +502,7 @@ void Effect::load_from_file() {
 
       file_handle.close();
 
-      update_ui(false);
+      update_effect_ui();
     } else {
       QMessageBox::critical(olive::MainWindow,
                             tr("Load Settings Failed"),
@@ -851,7 +855,7 @@ void Effect::SetShaderTargetSize(int width, int height) {
   shader_target_height = height;
 }
 
-void Effect::process_image(double, uint8_t *, uint8_t *, int){}
+void Effect::process_image(double, uint8_t *, uint8_t *, int, int, int, int){}
 
 EffectPtr Effect::copy(Clip *c) {
   EffectPtr copy = Effect::Create(c, meta);

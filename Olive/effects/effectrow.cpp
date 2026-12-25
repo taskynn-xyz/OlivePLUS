@@ -42,7 +42,8 @@ EffectRow::EffectRow(Effect *parent, const QString &n, bool savable, bool keyfra
   name_(n),
   keyframable_(keyframable),
   keyframing_(false),
-  savable_(savable)
+  savable_(savable),
+  section_open_(true)
 {
   Q_ASSERT(parent != nullptr);
 
@@ -95,7 +96,7 @@ void EffectRow::SetKeyframingEnabled(bool enabled) {
 
     olive::UndoStack.push(ca);
 
-    update_ui(false);
+    update_effect_ui();
 
   } else {
 
@@ -118,7 +119,7 @@ void EffectRow::SetKeyframingEnabled(bool enabled) {
 
       olive::UndoStack.push(ca);
 
-      update_ui(false);
+      update_effect_ui();
 
     } else {
 
@@ -223,7 +224,7 @@ void EffectRow::ToggleKeyframe() {
   }
 
   olive::UndoStack.push(ca);
-  update_ui(false);
+  update_effect_ui();
 }
 
 void EffectRow::GoToNextKeyframe() {
@@ -267,6 +268,19 @@ Effect *EffectRow::GetParentEffect()
 
 const QString &EffectRow::name() {
   return name_;
+}
+
+void EffectRow::SetSection(const QString &name, bool open) {
+  section_ = name;
+  section_open_ = open;
+}
+
+const QString &EffectRow::Section() {
+  return section_;
+}
+
+bool EffectRow::SectionOpen() {
+  return section_open_;
 }
 
 EffectField* EffectRow::Field(int i) {

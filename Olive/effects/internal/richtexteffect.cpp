@@ -126,28 +126,17 @@ void RichTextEffect::PrepareDocument(QTextDocument&, double)
 {
 }
 
-void RichTextEffect::redraw(double timecode)
-{
-  int width = img.width();
+QPoint RichTextEffect::CalculateRenderOffset(double timecode, int doc_width, int doc_height) {
   int height = img.height();
-
-  int padding = qRound(padding_field->GetDoubleAt(timecode));
-
-  width -= 2 * padding;
+  const double padding_value = padding_field->GetDoubleAt(timecode);
+  int padding = qIsFinite(padding_value)
+      ? qBound(-100000, qRound(padding_value), 100000) : 0;
   height -= 2 * padding;
 
-  QTextDocument td;
-  td.setHtml(text_val->GetStringAt(timecode));
-
-  // subclasses may force formatting (e.g. a font chosen in the effect panel) before layout
-  PrepareDocument(td, timecode);
-
-  td.setTextWidth(qMax(1, width));
-
-  int translate_x = qRound(position_x->GetDoubleAt(timecode) + padding);
-  int translate_y = qRound(position_y->GetDoubleAt(timecode) + padding);
-
-  int doc_height = qRound(td.size().height());
+  const double pos_x = position_x->GetDoubleAt(timecode);
+  const double pos_y = position_y->GetDoubleAt(timecode);
+  int translate_x = qRound((qIsFinite(pos_x) ? qBound(-100000.0, pos_x, 100000.0) : 0.0) + padding);
+  int translate_y = qRound((qIsFinite(pos_y) ? qBound(-100000.0, pos_y, 100000.0) : 0.0) + padding);
 
   AutoscrollDirection auto_scroll_dir = static_cast<AutoscrollDirection>(autoscroll->GetValueAt(timecode).toInt());
 
@@ -174,7 +163,6 @@ void RichTextEffect::redraw(double timecode)
         scroll_progress = 1.0 - scroll_progress;
       }
 
-      int doc_width = qRound(td.size().width());
       translate_x += qRound(-doc_width + (img.width() + doc_width) * scroll_progress);
     }
 
@@ -190,12 +178,10 @@ void RichTextEffect::redraw(double timecode)
 
   }
 
-  img.fill(Qt::transparent);
+  return QPoint(translate_x, translate_y);
+}
 
-  // Fill / outline / shadow styling. The text itself is converted to glyph outlines by the renderer,
-  // so the fill can be a gradient, the outline is a real stroke around the letters and the shadow is
-  // the same silhouette offset and blurred.
-  TextViewStyle style;
+void RichTextEffect::BuildStyle(double timecode, TextViewStyle& style) {
   style.gradient = gradient_bool->GetBoolAt(timecode);
   style.gradient_start = gradient_color_a->GetColorAt(timecode);
   style.gradient_end = gradient_color_b->GetColorAt(timecode);
@@ -209,8 +195,40 @@ void RichTextEffect::redraw(double timecode)
   style.shadow_distance = shadow_distance->GetDoubleAt(timecode);
   style.shadow_softness = shadow_softness->GetDoubleAt(timecode);
   style.shadow_opacity = shadow_opacity->GetDoubleAt(timecode);
+}
 
-  olive::text::RenderStyled(img, td, QPoint(translate_x, translate_y), img.rect(), style);
+void RichTextEffect::redraw(double timecode)
+{
+  int width = img.width();
+  int height = img.height();
+
+  const double padding_value = padding_field->GetDoubleAt(timecode);
+  int padding = qIsFinite(padding_value)
+      ? qBound(-100000, qRound(padding_value), 100000) : 0;
+
+  width -= 2 * padding;
+  height -= 2 * padding;
+
+  QTextDocument td;
+  td.setHtml(text_val->GetStringAt(timecode));
+
+  // subclasses may force formatting (e.g. a font chosen in the effect panel) before layout
+  PrepareDocument(td, timecode);
+
+  td.setTextWidth(qMax(1, width));
+
+  const QPoint offset = CalculateRenderOffset(timecode, qRound(td.size().width()),
+                                              qRound(td.size().height()));
+
+  img.fill(Qt::transparent);
+
+  // Fill / outline / shadow styling. The text itself is converted to glyph outlines by the renderer,
+  // so the fill can be a gradient, the outline is a real stroke around the letters and the shadow is
+  // the same silhouette offset and blurred.
+  TextViewStyle style;
+  BuildStyle(timecode, style);
+
+  olive::text::RenderStyled(img, td, offset, img.rect(), style);
 }
 
 bool RichTextEffect::AlwaysUpdate()

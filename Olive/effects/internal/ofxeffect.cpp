@@ -1,0 +1,466 @@
+/***
+
+    Olive - Non-Linear Video Editor
+    Copyright (C) 2019  Olive Team
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+***/
+
+#include "ofxeffect.h"
+
+#include <QColor>
+#include <QDebug>
+#include <QOpenGLContext>
+
+#include "timeline/clip.h"
+
+/**
+ * Color field that keeps the alpha value in saved project files
+ *
+ * ColorField stores colors as QColor::name() (#rrggbb), which drops alpha. OFX RGBA parameters
+ * need all four components, so this subclass saves #aarrggbb instead.
+ */
+class OfxColorField : public ColorField {
+public:
+  OfxColorField(EffectRow* parent, const QString& id) : ColorField(parent, id) {}
+
+  virtual QVariant ConvertStringToValue(const QString& s) override {
+    return QColor(s);
+  }
+
+  virtual QString ConvertValueToString(const QVariant& v) override {
+    return v.value<QColor>().name(QColor::HexArgb);
+  }
+};
+
+OfxEffect::OfxEffect(Clip* c, const EffectMeta* em) :
+  Effect(c, em),
+  plugin_index_(-1),
+  info_(nullptr),
+  instance_(nullptr),
+  inst_width_(0),
+  inst_height_(0),
+  inst_project_width_(0),
+  inst_project_height_(0),
+  inst_fps_(0.0),
+  out_tex_(nullptr),
+  out_tex_width_(0),
+  out_tex_height_(0)
+{
+  SetFlags(OfxFlag);
+
+  if (em == nullptr) return;
+  plugin_index_ = em->ofx_index;
+  if (plugin_index_ < 0) return;
+  const OfxPluginInfo* info = ofx_plugin_info(plugin_index_);
+  if (info == nullptr) return;
+
+  // keep a stable pointer: the registry is fully built before any effect is created
+  info_ = info;
+  build_rows();
+}
+
+OfxEffect::~OfxEffect() {
+  QMutexLocker locker(&mutex_);
+  destroy_instance();
+  if (out_tex_ != nullptr) {
+    delete out_tex_;
+    out_tex_ = nullptr;
+  }
+}
+
+void OfxEffect::refresh() {
+  // Parameter values are pushed into the plug-in on every render, so nothing has to be reloaded
+  // here. Keeping the instance alive preserves the plug-in's internal caches while the user
+  // drags a slider.
+}
+
+bool OfxEffect::IsValid() const {
+  return info_ != nullptr;
+}
+
+bool OfxEffect::CanRenderWithoutInput() const {
+  return info_ != nullptr && info_->is_generator;
+}
+
+void OfxEffect::destroy_instance() {
+  if (instance_ != nullptr) {
+    ofx_instance_destroy(instance_);
+    instance_ = nullptr;
+  }
+}
+
+void OfxEffect::add_binding(int param_index, int kind, EffectField* f0, EffectField* f1,
+                            EffectField* f2, EffectField* f3) {
+  Binding b;
+  b.param_index = param_index;
+  b.kind = kind;
+  b.fields[0] = f0;
+  b.fields[1] = f1;
+  b.fields[2] = f2;
+  b.fields[3] = f3;
+  bindings_.append(b);
+}
+
+EffectRow* OfxEffect::make_row(const QString& label, const OfxParamInfo& p) {
+  EffectRow* row = new EffectRow(this, label);
+  if (!p.section.empty()) {
+    row->SetSection(QString::fromUtf8(p.section.c_str()), p.section_open);
+  }
+  return row;
+}
+
+void OfxEffect::build_rows() {
+  if (info_ == nullptr) return;
+
+  for (int pi = 0; pi < int(info_->params.size()); pi++) {
+    const OfxParamInfo& p = info_->params[pi];
+    if (p.secret) continue;
+
+    const QString name = QString::fromUtf8(p.name.c_str());
+    const QString type = QString::fromLatin1(p.type.c_str());
+    QString label = QString::fromUtf8(p.label.c_str());
+    if (label.isEmpty()) label = name;
+    if (name.isEmpty()) continue;
+
+    if (type == QLatin1String(kOfxParamTypeDouble)) {
+      EffectRow* row = make_row(label, p);
+      DoubleField* f = new DoubleField(row, name);
+      f->SetDefault(p.defaults[0]);
+      if (p.has_min) f->SetMinimum(p.min_val);
+      if (p.has_max) f->SetMaximum(p.max_val);
+      if (!p.enabled) f->SetEnabled(false);
+      add_binding(pi, B_DOUBLE, f);
+
+    } else if (type == QLatin1String(kOfxParamTypeInteger)) {
+      EffectRow* row = make_row(label, p);
+      DoubleField* f = new DoubleField(row, name);
+      f->SetDefault(double(p.idefaults[0]));
+      if (p.has_min) f->SetMinimum(p.min_val);
+      if (p.has_max) f->SetMaximum(p.max_val);
+      if (!p.enabled) f->SetEnabled(false);
+      add_binding(pi, B_INTEGER, f);
+
+    } else if (type == QLatin1String(kOfxParamTypeBoolean)) {
+      EffectRow* row = make_row(label, p);
+      BoolField* f = new BoolField(row, name);
+      f->SetValueAt(0, p.idefaults[0] != 0);
+      if (!p.enabled) f->SetEnabled(false);
+      add_binding(pi, B_BOOL, f);
+
+    } else if (type == QLatin1String(kOfxParamTypeChoice)) {
+      EffectRow* row = make_row(label, p);
+      ComboField* f = new ComboField(row, name);
+      int choice_count = int(p.choices.size());
+      if (choice_count == 0) {
+        f->AddItem(QString(), 0);
+        choice_count = 1;
+      }
+      for (int k = 0; k < int(p.choices.size()); k++) {
+        QString item = QString::fromUtf8(p.choices[size_t(k)].c_str());
+        if (item.isEmpty()) item = QString::number(k);
+        f->AddItem(item, k);
+      }
+      int def = p.idefaults[0];
+      if (def < 0 || def >= choice_count) def = 0;
+      f->SetValueAt(0, def);
+      if (!p.enabled) f->SetEnabled(false);
+      add_binding(pi, B_CHOICE, f);
+
+    } else if (type == QLatin1String(kOfxParamTypeRGBA) || type == QLatin1String(kOfxParamTypeRGB)) {
+      EffectRow* row = make_row(label, p);
+      OfxColorField* f = new OfxColorField(row, name);
+      const bool has_alpha = (p.type == kOfxParamTypeRGBA);
+      const double alpha = has_alpha ? p.defaults[3] : 1.0;
+      const QColor color = QColor::fromRgbF(qBound(0.0, p.defaults[0], 1.0),
+                                            qBound(0.0, p.defaults[1], 1.0),
+                                            qBound(0.0, p.defaults[2], 1.0),
+                                            qBound(0.0, alpha, 1.0));
+      f->SetValueAt(0, color);
+      if (!p.enabled) f->SetEnabled(false);
+      add_binding(pi, has_alpha ? B_RGBA : B_RGB, f);
+
+    } else if (type == QLatin1String(kOfxParamTypeStrChoice)) {
+      // string-valued choice: a drop-down with string data (OFX 1.5)
+      EffectRow* row = make_row(label, p);
+      ComboField* f = new ComboField(row, name);
+      QStringList options;
+      for (int k = 0; k < int(p.choices.size()); k++) {
+        options.append(QString::fromUtf8(p.choices[size_t(k)].c_str()));
+      }
+      const QString default_value = QString::fromUtf8(p.s_default.c_str());
+      if (options.isEmpty()) options.append(default_value);
+      int def = 0;
+      for (int k = 0; k < options.size(); k++) {
+        const QString opt = options.at(k);
+        f->AddItem(opt.isEmpty() ? QString::number(k) : opt, opt);
+        if (opt == default_value) def = k;
+      }
+      f->SetValueAt(0, options.at(def));
+      if (!p.enabled) f->SetEnabled(false);
+      add_binding(pi, B_STRCHOICE, f);
+
+    } else if (type == QLatin1String(kOfxParamTypeString)) {
+      EffectRow* row = make_row(label, p);
+      StringField* f = new StringField(row, name, false);
+      f->SetValueAt(0, QString::fromUtf8(p.s_default.c_str()));
+      if (!p.enabled) f->SetEnabled(false);
+      add_binding(pi, B_STRING, f);
+
+    } else if (type == QLatin1String(kOfxParamTypeDouble2D) || type == QLatin1String(kOfxParamTypeDouble3D)) {
+      EffectRow* row = make_row(label, p);
+      DoubleField* fx = new DoubleField(row, name + "_x");
+      fx->SetDefault(p.defaults[0]);
+      DoubleField* fy = new DoubleField(row, name + "_y");
+      fy->SetDefault(p.defaults[1]);
+      if (!p.enabled) {
+        fx->SetEnabled(false);
+        fy->SetEnabled(false);
+      }
+      if (type == QLatin1String(kOfxParamTypeDouble3D)) {
+        DoubleField* fz = new DoubleField(row, name + "_z");
+        fz->SetDefault(p.defaults[2]);
+        if (!p.enabled) fz->SetEnabled(false);
+        add_binding(pi, B_DOUBLE3, fx, fy, fz);
+      } else {
+        add_binding(pi, B_DOUBLE2, fx, fy);
+      }
+
+    } else if (type == QLatin1String(kOfxParamTypeInteger2D) || type == QLatin1String(kOfxParamTypeInteger3D)) {
+      EffectRow* row = make_row(label, p);
+      DoubleField* fx = new DoubleField(row, name + "_x");
+      fx->SetDefault(double(p.idefaults[0]));
+      DoubleField* fy = new DoubleField(row, name + "_y");
+      fy->SetDefault(double(p.idefaults[1]));
+      if (!p.enabled) {
+        fx->SetEnabled(false);
+        fy->SetEnabled(false);
+      }
+      if (type == QLatin1String(kOfxParamTypeInteger3D)) {
+        DoubleField* fz = new DoubleField(row, name + "_z");
+        fz->SetDefault(double(p.idefaults[2]));
+        if (!p.enabled) fz->SetEnabled(false);
+        add_binding(pi, B_INT3, fx, fy, fz);
+      } else {
+        add_binding(pi, B_INT2, fx, fy);
+      }
+
+    }
+    // Group, Page, PushButton, Custom, Bytes and unknown parameter types have no editable value
+    // in Olive and are skipped.
+  }
+}
+
+void OfxEffect::eval_binding(const Binding& b, double timecode, double* d, int* i, std::string* s) {
+  switch (b.kind) {
+  case B_DOUBLE:
+    d[0] = b.fields[0]->GetValueAt(timecode).toDouble();
+    break;
+  case B_INTEGER:
+    i[0] = qRound(b.fields[0]->GetValueAt(timecode).toDouble());
+    break;
+  case B_BOOL:
+    i[0] = b.fields[0]->GetValueAt(timecode).toBool() ? 1 : 0;
+    break;
+  case B_CHOICE:
+    i[0] = b.fields[0]->GetValueAt(timecode).toInt();
+    break;
+  case B_RGBA:
+  {
+    const QColor c = b.fields[0]->GetValueAt(timecode).value<QColor>();
+    d[0] = c.redF();
+    d[1] = c.greenF();
+    d[2] = c.blueF();
+    d[3] = c.alphaF();
+  }
+    break;
+  case B_RGB:
+  {
+    const QColor c = b.fields[0]->GetValueAt(timecode).value<QColor>();
+    d[0] = c.redF();
+    d[1] = c.greenF();
+    d[2] = c.blueF();
+    d[3] = 1.0;
+  }
+    break;
+  case B_DOUBLE2:
+    d[0] = b.fields[0]->GetValueAt(timecode).toDouble();
+    d[1] = b.fields[1]->GetValueAt(timecode).toDouble();
+    break;
+  case B_DOUBLE3:
+    d[0] = b.fields[0]->GetValueAt(timecode).toDouble();
+    d[1] = b.fields[1]->GetValueAt(timecode).toDouble();
+    d[2] = b.fields[2]->GetValueAt(timecode).toDouble();
+    break;
+  case B_INT2:
+    i[0] = qRound(b.fields[0]->GetValueAt(timecode).toDouble());
+    i[1] = qRound(b.fields[1]->GetValueAt(timecode).toDouble());
+    break;
+  case B_INT3:
+    i[0] = qRound(b.fields[0]->GetValueAt(timecode).toDouble());
+    i[1] = qRound(b.fields[1]->GetValueAt(timecode).toDouble());
+    i[2] = qRound(b.fields[2]->GetValueAt(timecode).toDouble());
+    break;
+  case B_STRING:
+  case B_STRCHOICE:
+  {
+    const QByteArray bytes = b.fields[0]->GetValueAt(timecode).toString().toUtf8();
+    *s = std::string(bytes.constData());
+  }
+    break;
+  }
+}
+
+const OfxEffect::Binding* OfxEffect::find_binding(int param_index) const {
+  for (int k = 0; k < bindings_.size(); k++) {
+    if (bindings_.at(k).param_index == param_index) return &bindings_.at(k);
+  }
+  return nullptr;
+}
+
+void OfxEffect::evaluate_param(int param_index, double time_frames, double* d, int* i, std::string* s) {
+  const Binding* b = find_binding(param_index);
+  if (b == nullptr || inst_fps_ <= 0.0) return;
+  eval_binding(*b, time_frames / inst_fps_, d, i, s);
+}
+
+int OfxEffect::param_key_count(int param_index) {
+  const Binding* b = find_binding(param_index);
+  if (b == nullptr || b->fields[0] == nullptr) return 0;
+  return b->fields[0]->keyframes.size();
+}
+
+double OfxEffect::param_key_time(int param_index, int key_index) {
+  const Binding* b = find_binding(param_index);
+  if (b == nullptr || b->fields[0] == nullptr) return 0.0;
+  if (key_index < 0 || key_index >= b->fields[0]->keyframes.size()) return 0.0;
+  return double(b->fields[0]->keyframes.at(key_index).time);
+}
+
+static void ofx_effect_eval_cb(void* user, int param_index, double time_frames, double* d, int* i, std::string* s) {
+  OfxEffect* self = static_cast<OfxEffect*>(user);
+  if (self != nullptr) self->evaluate_param(param_index, time_frames, d, i, s);
+}
+
+static int ofx_effect_key_count_cb(void* user, int param_index) {
+  OfxEffect* self = static_cast<OfxEffect*>(user);
+  return (self != nullptr) ? self->param_key_count(param_index) : 0;
+}
+
+static double ofx_effect_key_time_cb(void* user, int param_index, int key_index) {
+  OfxEffect* self = static_cast<OfxEffect*>(user);
+  return (self != nullptr) ? self->param_key_time(param_index, key_index) : 0.0;
+}
+
+void OfxEffect::sync_params(double timecode) {
+  for (int k = 0; k < bindings_.size(); k++) {
+    const Binding& b = bindings_.at(k);
+    double d[4] = { 0.0, 0.0, 0.0, 0.0 };
+    int i[4] = { 0, 0, 0, 0 };
+    std::string s;
+    eval_binding(b, timecode, d, i, &s);
+
+    ofx_instance_set_param_animating(instance_, b.param_index,
+                                     b.fields[0] != nullptr && !b.fields[0]->keyframes.isEmpty());
+
+    switch (b.kind) {
+    case B_DOUBLE:
+      ofx_instance_set_double(instance_, b.param_index, d[0]);
+      break;
+    case B_INTEGER:
+    case B_BOOL:
+    case B_CHOICE:
+      ofx_instance_set_int(instance_, b.param_index, i[0]);
+      break;
+    case B_RGBA:
+      ofx_instance_set_rgba(instance_, b.param_index, d[0], d[1], d[2], d[3]);
+      break;
+    case B_RGB:
+      ofx_instance_set_rgb(instance_, b.param_index, d[0], d[1], d[2]);
+      break;
+    case B_DOUBLE2:
+      ofx_instance_set_double2(instance_, b.param_index, d[0], d[1]);
+      break;
+    case B_DOUBLE3:
+      ofx_instance_set_double3(instance_, b.param_index, d[0], d[1], d[2]);
+      break;
+    case B_INT2:
+      ofx_instance_set_int2(instance_, b.param_index, i[0], i[1]);
+      break;
+    case B_INT3:
+      ofx_instance_set_int3(instance_, b.param_index, i[0], i[1], i[2]);
+      break;
+    case B_STRING:
+    case B_STRCHOICE:
+      ofx_instance_set_string(instance_, b.param_index, s);
+      break;
+    }
+  }
+}
+
+bool OfxEffect::ProcessFrame(double timecode, int width, int height,
+                             int project_width, int project_height, double fps,
+                             const uint8_t* input_topdown, uint8_t* output_topdown, bool has_input) {
+  QMutexLocker locker(&mutex_);
+  if (info_ == nullptr || width <= 0 || height <= 0 || project_width <= 0 || project_height <= 0 || fps <= 0.0) {
+    return false;
+  }
+
+  if (instance_ != nullptr && (inst_width_ != width || inst_height_ != height
+                               || inst_project_width_ != project_width || inst_project_height_ != project_height
+                               || !qFuzzyCompare(inst_fps_, fps))) {
+    destroy_instance();
+  }
+  if (instance_ == nullptr) {
+    instance_ = ofx_instance_create(plugin_index_, fps, width, height, project_width, project_height);
+    inst_width_ = width;
+    inst_height_ = height;
+    inst_project_width_ = project_width;
+    inst_project_height_ = project_height;
+    inst_fps_ = fps;
+  }
+  if (instance_ == nullptr) return false;
+
+  ofx_instance_set_param_callbacks(instance_, &ofx_effect_eval_cb,
+                                   &ofx_effect_key_count_cb, &ofx_effect_key_time_cb, this);
+  sync_params(timecode);
+  return ofx_render_frame(instance_, timecode * fps, fps, width, height,
+                          input_topdown, output_topdown, has_input);
+}
+
+bool OfxEffect::UploadOutput(int width, int height, const uint8_t* topdown) {
+  if (topdown == nullptr || width <= 0 || height <= 0) return false;
+  if (QOpenGLContext::currentContext() == nullptr) return false;
+
+  if (out_tex_ == nullptr || out_tex_width_ != width || out_tex_height_ != height) {
+    delete out_tex_;
+    out_tex_ = nullptr;
+    out_tex_ = new QOpenGLTexture(QOpenGLTexture::Target2D);
+    out_tex_->setSize(width, height);
+    out_tex_->setFormat(QOpenGLTexture::RGBA8_UNorm);
+    out_tex_->setMipLevels(out_tex_->maximumMipLevels());
+    out_tex_->setMinMagFilters(QOpenGLTexture::Linear, QOpenGLTexture::Linear);
+    out_tex_->allocateStorage(QOpenGLTexture::RGBA, QOpenGLTexture::UInt8);
+    out_tex_width_ = width;
+    out_tex_height_ = height;
+  }
+
+  out_tex_->setData(0, QOpenGLTexture::RGBA, QOpenGLTexture::UInt8, topdown);
+  return true;
+}
+
+GLuint OfxEffect::OutputTextureId() const {
+  return (out_tex_ != nullptr) ? out_tex_->textureId() : 0;
+}

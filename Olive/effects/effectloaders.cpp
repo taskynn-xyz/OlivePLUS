@@ -26,11 +26,13 @@
 #include "panels/panels.h"
 #include "panels/effectcontrols.h"
 #include "global/config.h"
+#include "internal/ofxhost.h"
 
 #include <QDir>
 #include <QXmlStreamReader>
 #include <QLibrary>
 #include <QDebug>
+#include <QStringList>
 
 #ifndef NOFREI0R
 #include <frei0r.h>
@@ -96,9 +98,11 @@ void load_internal_effects() {
   em.internal = EFFECT_INTERNAL_CORNERPIN;
   effects.append(em);
 
-  /*em.name = "Mask";
+  em.name = "Mask";
+  em.category = "Distort";
+  em.tooltip = "Bezier mask with viewer points, or automatic subject masking";
   em.internal = EFFECT_INTERNAL_MASK;
-  effects.append(em);*/
+  effects.append(em);
 
   em.name = "Shake";
   em.internal = EFFECT_INTERNAL_SHAKE;
@@ -292,6 +296,49 @@ void load_frei0r_effects() {
 }
 #endif
 
+void load_ofx_effects() {
+  ofx_scan_plugins();
+
+  const int count = ofx_plugin_count();
+  for (int i = 0; i < count; i++) {
+    const OfxPluginInfo* info = ofx_plugin_info(i);
+    if (info == nullptr) continue;
+
+    EffectMeta em;
+    em.type = EFFECT_TYPE_EFFECT;
+    em.subtype = EFFECT_TYPE_VIDEO;
+    em.internal = EFFECT_INTERNAL_OFX;
+    em.ofx_index = i;
+    em.path = QString::fromUtf8(info->bundle_path.c_str());
+    em.name = QString::fromUtf8(info->label.c_str());
+    if (em.name.isEmpty()) em.name = QString::fromStdString(info->identifier);
+    em.category = "OFX";
+
+    // two plug-ins can share a label; keep the second one distinguishable
+    bool duplicate = false;
+    for (int j = 0; j < effects.size(); j++) {
+      if (effects.at(j).internal == EFFECT_INTERNAL_OFX
+          && effects.at(j).category == em.category
+          && effects.at(j).name == em.name) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (duplicate) {
+      em.name += QString(" (%1)").arg(QString::fromStdString(info->identifier));
+    }
+
+    QStringList tooltip;
+    if (!info->grouping.empty()) tooltip << QString::fromUtf8(info->grouping.c_str());
+    tooltip << QString::fromStdString(info->identifier);
+    tooltip << QString("Version %1.%2").arg(info->version_major).arg(info->version_minor);
+    tooltip << em.path;
+    em.tooltip = tooltip.join("\n");
+
+    effects.append(em);
+  }
+}
+
 EffectInit::EffectInit() {
   panel_effect_controls->effects_loaded.lock();
 }
@@ -303,6 +350,7 @@ void EffectInit::run() {
 #ifndef NOFREI0R
   load_frei0r_effects();
 #endif
+  load_ofx_effects();
   panel_effect_controls->effects_loaded.unlock();
   qInfo() << "Finished initializing effects";
 }

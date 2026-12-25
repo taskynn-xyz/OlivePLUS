@@ -430,6 +430,20 @@ struct Config {
   int playback_quality;
 
   /**
+   * @brief RAM budget for the playback cache in megabytes (0 = disk only)
+   *
+   * Preview frames are always cached as they render. They are kept in RAM up to
+   * Config::playback_cache_ram_mb, then spill to a temporary disk cache up to
+   * Config::playback_cache_disk_mb.
+   */
+  int playback_cache_ram_mb;
+
+  /**
+   * @brief Disk fallback budget for the playback cache in megabytes (0 = no disk cache)
+   */
+  int playback_cache_disk_mb;
+
+  /**
    * @brief Loop
    *
    * If an in/out point are set on the Sequence (Sequence::using_workarea is **TRUE**), set this to **TRUE** if Olive
@@ -492,13 +506,14 @@ struct Config {
   int gpu_acceleration;
 
   /**
-   * @brief Number of decoder threads used to prepare previews
+   * @brief Number of CPU worker threads used for preview work
    *
-   * Every clip prepares its preview frames on its own caching thread, and this sets how many CPU threads the decoder
-   * may use within that thread. Set to 0 (the default) to let the decoder decide, which normally uses every core.
+   * Every clip prepares its preview frames on its own caching thread. This sets how many CPU threads the decoder,
+   * CPU effects (OFX, shape feather, title blur) and other parallel CPU work may use. Set to 0 (the default) to use
+   * all logical CPU cores.
    *
-   * Note that this only covers the decode stage. Compositing the preview happens in a single GPU render thread, so
-   * lowering this value leaves the graphics card untouched.
+   * Compositing the preview still happens on the GPU render thread, so lowering this value keeps CPU work lighter
+   * without touching the graphics card settings.
    */
   int render_threads;
 
@@ -623,6 +638,74 @@ struct Config {
    * @brief Sets whether panels should load locked or not
    */
   bool locked_panels;
+
+  /**
+   * @brief Enable animated UI transitions
+   *
+   * **TRUE** to animate panels, menus, and effects with short fades and blur.
+   * Turn off for instant changes.
+   */
+  bool ui_animations;
+
+  /**
+   * @brief Speed multiplier for UI animations
+   *
+   * 1.0 is normal speed. Values above 1.0 make animations faster.
+   */
+  double ui_animation_speed;
+
+  /**
+   * @brief Strength multiplier for UI motion blur
+   *
+   * 1.0 is the normal blur. 0.0 disables blur while keeping fade motion.
+   */
+  double ui_motion_blur;
+
+  /**
+   * @brief Smooth wheel scrolling
+   *
+   * **TRUE** to ease wheel scrolling instead of jumping by fixed steps.
+   */
+  bool smooth_scrolling;
+
+  /**
+   * @brief Smooth scroll duration in milliseconds
+   *
+   * Time for smooth scrolling to settle on the new position.
+   */
+  int smooth_scroll_ms;
+
+  /**
+   * @brief Scroll wheel sensitivity multiplier
+   */
+  double scroll_wheel_sensitivity;
+
+  /**
+   * @brief Smooth wheel zooming
+   *
+   * **TRUE** to ease zoom changes instead of jumping to each new zoom.
+   */
+  bool smooth_zooming;
+
+  /**
+   * @brief Smooth zoom duration in milliseconds
+   *
+   * Time for smooth zooming to settle on the new zoom.
+   */
+  int smooth_zoom_ms;
+
+  /**
+   * @brief Zoom wheel sensitivity multiplier
+   */
+  double zoom_wheel_sensitivity;
+
+  /**
+   * @brief Zoom around the mouse pointer
+   *
+   * **TRUE** to keep the frame or image point under the mouse fixed while
+   * zooming. **FALSE** to keep the playhead or view center fixed instead.
+   */
+  bool zoom_around_cursor;
 
   /**
    * @brief Load config from file

@@ -30,6 +30,13 @@
 #include <QVBoxLayout>
 #include <QIcon>
 #include <QApplication>
+#include <QDialog>
+#include <QLineEdit>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
+#include <QScreen>
+#include <QKeyEvent>
+#include <QRegularExpression>
 
 #include "panels/panels.h"
 #include "effects/effect.h"
@@ -53,6 +60,9 @@
 #include "ui/resizablescrollbar.h"
 #include "global/debug.h"
 #include "ui/menu.h"
+#include "ui/fluidmotion.h"
+#include "ui/smoothmotion.h"
+#include "ui/styling.h"
 
 EffectControls::EffectControls(QWidget *parent) :
   Panel(parent),
@@ -71,6 +81,9 @@ EffectControls::EffectControls(QWidget *parent) :
   effects_area->header = headers;
   keyframeView->header = headers;
 
+  connect(headers, &TimelineHeader::wheel_zoom, this, [this](double factor, int anchor_x) {
+    keyframeView->zoom_by(factor, anchor_x);
+  });
   connect(keyframeView, SIGNAL(wheel_event_signal(QWheelEvent*)), effects_area, SLOT(receive_wheel_event(QWheelEvent*)));
   connect(horizontalScrollBar, SIGNAL(valueChanged(int)), headers, SLOT(set_scroll(int)));
   connect(horizontalScrollBar, SIGNAL(resize_move(double)), keyframeView, SLOT(resize_move(double)));
@@ -90,9 +103,15 @@ bool EffectControls::keyframe_focus() {
 }
 
 void EffectControls::set_zoom(bool in) {
-  zoom *= (in) ? 2 : 0.5;
-  update_keyframes();
-  scroll_to_frame(olive::ActiveSequence->playhead);
+  if (keyframeView != nullptr) {
+    keyframeView->zoom_by(in ? 2.0 : 0.5, keyframeView->width() / 2);
+  } else {
+    zoom *= (in) ? 2 : 0.5;
+    update_keyframes();
+    if (olive::ActiveSequence != nullptr) {
+      scroll_to_frame(olive::ActiveSequence->playhead);
+    }
+  }
 }
 
 void EffectControls::menu_select(QAction* q) {
@@ -126,7 +145,7 @@ void EffectControls::menu_select(QAction* q) {
     update_ui(true);
   } else {
     Reload();
-    panel_sequence_viewer->viewer_widget->frame_update();
+    update_effect_ui();
   }
 }
 
@@ -193,74 +212,188 @@ void EffectControls::cut() {
   copy(true);
 }
 
+/**
+ * Small floating effect picker with a search box. Replaces the old cascading menu.
+ */
+class EffectPickerDialog : public QDialog {
+public:
+  EffectPickerDialog(int type, int subtype, QWidget* parent) : QDialog(parent), selected_(nullptr) {
+    if (type == EFFECT_TYPE_TRANSITION) setWindowTitle(tr("Add Transition"));
+    else setWindowTitle(tr("Add Effect"));
+    setModal(true);
+    resize(380, 500);
+
+    QVBoxLayout* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(12, 12, 12, 12);
+    layout->setSpacing(8);
+
+    search_ = new QLineEdit(this);
+    search_->setPlaceholderText(tr("Search effects..."));
+    search_->setClearButtonEnabled(true);
+    layout->addWidget(search_);
+
+    tree_ = new QTreeWidget(this);
+    tree_->setHeaderHidden(true);
+    tree_->setRootIsDecorated(true);
+    tree_->setUniformRowHeights(true);
+    tree_->setSelectionMode(QAbstractItemView::SingleSelection);
+    layout->addWidget(tree_);
+
+    QLabel* hint = new QLabel(tr("Double-click or press Enter to add"), this);
+    hint->setAlignment(Qt::AlignCenter);
+    QPalette hint_palette = hint->palette();
+    hint_palette.setColor(QPalette::WindowText, olive::styling::CurrentTheme().disabled_text);
+    hint->setPalette(hint_palette);
+    layout->addWidget(hint);
+
+    // group effects by category, sorted by name
+    QMap<QString, QList<const EffectMeta*> > groups;
+    QList<const EffectMeta*> uncategorized;
+    for (int i = 0; i < effects.size(); i++) {
+      const EffectMeta& em = effects.at(i);
+      if (em.type != type || em.subtype != subtype) continue;
+      if (em.category.isEmpty()) uncategorized.append(&em);
+      else groups[em.category].append(&em);
+    }
+
+    for (int i = 0; i < uncategorized.size(); i++) {
+      const EffectMeta* em = uncategorized.at(i);
+      add_effect_item(tree_->invisibleRootItem(), em);
+    }
+
+    for (QMap<QString, QList<const EffectMeta*> >::iterator it = groups.begin(); it != groups.end(); ++it) {
+      QTreeWidgetItem* category_item = new QTreeWidgetItem(tree_);
+      category_item->setText(0, it.key());
+      category_item->setFlags(category_item->flags() & ~Qt::ItemIsSelectable);
+      QFont f = category_item->font(0);
+      f.setBold(true);
+      category_item->setFont(0, f);
+      for (int i = 0; i < it.value().size(); i++) {
+        add_effect_item(category_item, it.value().at(i));
+      }
+    }
+
+    tree_->expandAll();
+
+    connect(search_, &QLineEdit::textChanged, this, [this](const QString& text) { filter(text); });
+    connect(search_, &QLineEdit::returnPressed, this, [this]() { accept_current(); });
+    connect(tree_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* item, int) {
+      if ((item->flags() & Qt::ItemIsSelectable) && item->data(0, Qt::UserRole).isValid()) {
+        selected_ = reinterpret_cast<const EffectMeta*>(item->data(0, Qt::UserRole).value<quintptr>());
+        accept();
+      }
+    });
+
+    search_->setFocus();
+  }
+
+  const EffectMeta* selected() const { return selected_; }
+
+protected:
+  void keyPressEvent(QKeyEvent* event) override {
+    if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+      accept_current();
+      return;
+    }
+    QDialog::keyPressEvent(event);
+  }
+
+private:
+  void add_effect_item(QTreeWidgetItem* parent, const EffectMeta* em) {
+    QTreeWidgetItem* item = new QTreeWidgetItem(parent);
+    item->setText(0, em->name);
+    item->setData(0, Qt::UserRole, QVariant::fromValue(reinterpret_cast<quintptr>(em)));
+    if (!em->tooltip.isEmpty()) item->setToolTip(0, em->tooltip);
+    item->setData(0, Qt::UserRole + 1, (em->name + " " + em->category + " " + em->tooltip).toLower());
+  }
+
+  void accept_current() {
+    QTreeWidgetItem* item = tree_->currentItem();
+    if (item != nullptr && item->isHidden()) item = nullptr;
+    if (item == nullptr || !item->data(0, Qt::UserRole).isValid()) {
+      // pick the first visible effect when nothing is selected
+      item = first_visible_effect(tree_->invisibleRootItem());
+    }
+    if (item != nullptr && item->data(0, Qt::UserRole).isValid()) {
+      selected_ = reinterpret_cast<const EffectMeta*>(item->data(0, Qt::UserRole).value<quintptr>());
+      accept();
+    }
+  }
+
+  QTreeWidgetItem* first_visible_effect(QTreeWidgetItem* parent) {
+    for (int i = 0; i < parent->childCount(); i++) {
+      QTreeWidgetItem* child = parent->child(i);
+      if (child->isHidden()) continue;
+      if (child->data(0, Qt::UserRole).isValid()) return child;
+      QTreeWidgetItem* found = first_visible_effect(child);
+      if (found != nullptr) return found;
+    }
+    return nullptr;
+  }
+
+  void filter(const QString& text) {
+    const QString query = text.trimmed().toLower();
+    QStringList words = query.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+    for (int i = 0; i < tree_->topLevelItemCount(); i++) {
+      filter_item(tree_->topLevelItem(i), words);
+    }
+    if (!words.isEmpty()) tree_->expandAll();
+  }
+
+  bool filter_item(QTreeWidgetItem* item, const QStringList& words) {
+    if (item->data(0, Qt::UserRole).isValid()) {
+      // leaf effect item
+      const QString haystack = item->data(0, Qt::UserRole + 1).toString();
+      bool match = true;
+      for (int i = 0; i < words.size(); i++) {
+        if (!haystack.contains(words.at(i))) {
+          match = false;
+          break;
+        }
+      }
+      item->setHidden(!match);
+      return match;
+    }
+
+    bool any = false;
+    for (int i = 0; i < item->childCount(); i++) {
+      if (filter_item(item->child(i), words)) any = true;
+    }
+    // keep an empty category visible only when there is no search query
+    item->setHidden(!any && !words.isEmpty());
+    return any;
+  }
+
+  QLineEdit* search_;
+  QTreeWidget* tree_;
+  const EffectMeta* selected_;
+};
+
 void EffectControls::show_effect_menu(int type, int subtype) {
   effect_menu_type = type;
   effect_menu_subtype = subtype;
 
   effects_loaded.lock();
-
-  Menu effects_menu(this);
-  effects_menu.setToolTipsVisible(true);
-
-  for (int i=0;i<effects.size();i++) {
-    const EffectMeta& em = effects.at(i);
-
-    if (em.type == type && em.subtype == subtype) {
-      QAction* action = new QAction(&effects_menu);
-      action->setText(em.name);
-      action->setData(reinterpret_cast<quintptr>(&em));
-      if (!em.tooltip.isEmpty()) {
-        action->setToolTip(em.tooltip);
-      }
-
-      QMenu* parent = &effects_menu;
-      if (!em.category.isEmpty()) {
-        bool found = false;
-        for (int j=0;j<effects_menu.actions().size();j++) {
-          QAction* action = effects_menu.actions().at(j);
-          if (action->menu() != nullptr) {
-            if (action->menu()->title() == em.category) {
-              parent = action->menu();
-              found = true;
-              break;
-            }
-          }
-        }
-        if (!found) {
-          parent = new Menu(&effects_menu);
-          parent->setToolTipsVisible(true);
-          parent->setTitle(em.category);
-
-          bool found = false;
-          for (int i=0;i<effects_menu.actions().size();i++) {
-            QAction* comp_action = effects_menu.actions().at(i);
-            if (comp_action->text() > em.category) {
-              effects_menu.insertMenu(comp_action, parent);
-              found = true;
-              break;
-            }
-          }
-          if (!found) effects_menu.addMenu(parent);
-        }
-      }
-
-      bool found = false;
-      for (int i=0;i<parent->actions().size();i++) {
-        QAction* comp_action = parent->actions().at(i);
-        if (comp_action->text() > action->text()) {
-          parent->insertAction(comp_action, action);
-          found = true;
-          break;
-        }
-      }
-      if (!found) parent->addAction(action);
-    }
-  }
-
+  EffectPickerDialog dialog(type, subtype, this);
   effects_loaded.unlock();
 
-  connect(&effects_menu, SIGNAL(triggered(QAction*)), this, SLOT(menu_select(QAction*)));
-  effects_menu.exec(QCursor::pos());
+  QPoint pos = QCursor::pos();
+  QScreen* screen = QGuiApplication::screenAt(pos);
+  if (screen == nullptr) screen = QGuiApplication::primaryScreen();
+  if (screen != nullptr) {
+    const QRect g = screen->availableGeometry();
+    const int x = qBound(g.left(), pos.x(), qMax(g.left(), g.right() - dialog.width()));
+    const int y = qBound(g.top(), pos.y(), qMax(g.top(), g.bottom() - dialog.height()));
+    dialog.move(x, y);
+  } else {
+    dialog.move(pos);
+  }
+
+  if (dialog.exec() == QDialog::Accepted && dialog.selected() != nullptr) {
+    QAction action(this);
+    action.setData(reinterpret_cast<quintptr>(dialog.selected()));
+    menu_select(&action);
+  }
 }
 
 void EffectControls::Clear(bool clear_cache) {
@@ -273,9 +406,10 @@ void EffectControls::Clear(bool clear_cache) {
   open_effects_.clear();
   keyframeView->SetEffects(open_effects_);
 
-  vcontainer->setVisible(false);
-  acontainer->setVisible(false);
-  headers->setVisible(false);
+  olive::ui::FluidMotion::Hide(vcontainer);
+  olive::ui::FluidMotion::Hide(acontainer);
+  olive::ui::FluidMotion::Show(emptyHint);
+  olive::ui::FluidMotion::Hide(headers);
   keyframeView->setEnabled(false);
 
   if (clear_cache) {
@@ -318,6 +452,8 @@ void EffectControls::open_effect(QVBoxLayout* layout, Effect* e) {
   open_effects_.append(container);
 
   layout->addWidget(container);
+  container->hide();
+  olive::ui::FluidMotion::Show(container, 210, 6.0);
 }
 
 void EffectControls::UpdateTitle() {
@@ -368,33 +504,34 @@ void EffectControls::setup_ui() {
 
   QWidget* veHeader = new QWidget();
   veHeader->setObjectName(QStringLiteral("veHeader"));
-  veHeader->setStyleSheet(QLatin1String("#veHeader { background: rgba(0, 0, 0, 0.25); }"));
 
   QHBoxLayout* veHeaderLayout = new QHBoxLayout(veHeader);
-  veHeaderLayout->setSpacing(0);
-  veHeaderLayout->setMargin(0);
+  veHeaderLayout->setContentsMargins(8, 4, 8, 4);
+  veHeaderLayout->setSpacing(6);
 
   QIcon add_effect_icon = olive::icon::CreateIconFromSVG(":/icons/add-effect.svg", false);
   QIcon add_transition_icon = olive::icon::CreateIconFromSVG(":/icons/add-transition.svg", false);
 
-  btnAddVideoEffect = new QPushButton();
-  btnAddVideoEffect->setIcon(add_effect_icon);
-  veHeaderLayout->addWidget(btnAddVideoEffect);
-  connect(btnAddVideoEffect, SIGNAL(clicked(bool)), this, SLOT(video_effect_click()));
-
-  veHeaderLayout->addStretch();
-
-  lblVideoEffects = new QLabel();
   QFont font;
   font.setPointSize(9);
+  font.setBold(true);
+
+  lblVideoEffects = new QLabel();
+  lblVideoEffects->setObjectName(QStringLiteral("effectsSectionLabel"));
   lblVideoEffects->setFont(font);
-  lblVideoEffects->setAlignment(Qt::AlignCenter);
   veHeaderLayout->addWidget(lblVideoEffects);
 
   veHeaderLayout->addStretch();
 
+  btnAddVideoEffect = new QPushButton();
+  btnAddVideoEffect->setIcon(add_effect_icon);
+  btnAddVideoEffect->setCursor(Qt::PointingHandCursor);
+  connect(btnAddVideoEffect, SIGNAL(clicked(bool)), this, SLOT(video_effect_click()));
+  veHeaderLayout->addWidget(btnAddVideoEffect);
+
   btnAddVideoTransition = new QPushButton();
   btnAddVideoTransition->setIcon(add_transition_icon);
+  btnAddVideoTransition->setCursor(Qt::PointingHandCursor);
   connect(btnAddVideoTransition, SIGNAL(clicked(bool)), this, SLOT(video_transition_click()));
   veHeaderLayout->addWidget(btnAddVideoTransition);
 
@@ -402,8 +539,8 @@ void EffectControls::setup_ui() {
 
   video_effect_area = new QWidget();
   video_effect_layout = new QVBoxLayout(video_effect_area);
-  video_effect_layout->setSpacing(0);
-  video_effect_layout->setMargin(0);
+  video_effect_layout->setSpacing(4);
+  video_effect_layout->setContentsMargins(4, 4, 4, 4);
 
   vcontainerLayout->addWidget(video_effect_area);
 
@@ -415,28 +552,27 @@ void EffectControls::setup_ui() {
   acontainerLayout->setMargin(0);
   QWidget* aeHeader = new QWidget();
   aeHeader->setObjectName(QStringLiteral("aeHeader"));
-  aeHeader->setStyleSheet(QLatin1String("#aeHeader { background: rgba(0, 0, 0, 0.25); }"));
 
   QHBoxLayout* aeHeaderLayout = new QHBoxLayout(aeHeader);
-  aeHeaderLayout->setSpacing(0);
-  aeHeaderLayout->setMargin(0);
-
-  btnAddAudioEffect = new QPushButton();
-  btnAddAudioEffect->setIcon(add_effect_icon);
-  connect(btnAddAudioEffect, SIGNAL(clicked(bool)), this, SLOT(audio_effect_click()));
-  aeHeaderLayout->addWidget(btnAddAudioEffect);
-
-  aeHeaderLayout->addStretch();
+  aeHeaderLayout->setContentsMargins(8, 4, 8, 4);
+  aeHeaderLayout->setSpacing(6);
 
   lblAudioEffects = new QLabel();
+  lblAudioEffects->setObjectName(QStringLiteral("effectsSectionLabel"));
   lblAudioEffects->setFont(font);
-  lblAudioEffects->setAlignment(Qt::AlignCenter);
   aeHeaderLayout->addWidget(lblAudioEffects);
 
   aeHeaderLayout->addStretch();
 
+  btnAddAudioEffect = new QPushButton();
+  btnAddAudioEffect->setIcon(add_effect_icon);
+  btnAddAudioEffect->setCursor(Qt::PointingHandCursor);
+  connect(btnAddAudioEffect, SIGNAL(clicked(bool)), this, SLOT(audio_effect_click()));
+  aeHeaderLayout->addWidget(btnAddAudioEffect);
+
   btnAddAudioTransition = new QPushButton();
   btnAddAudioTransition->setIcon(add_transition_icon);
+  btnAddAudioTransition->setCursor(Qt::PointingHandCursor);
   connect(btnAddAudioTransition, SIGNAL(clicked(bool)), this, SLOT(audio_transition_click()));
   aeHeaderLayout->addWidget(btnAddAudioTransition);
 
@@ -444,12 +580,18 @@ void EffectControls::setup_ui() {
 
   audio_effect_area = new QWidget();
   audio_effect_layout = new QVBoxLayout(audio_effect_area);
-  audio_effect_layout->setSpacing(0);
-  audio_effect_layout->setMargin(0);
+  audio_effect_layout->setSpacing(4);
+  audio_effect_layout->setContentsMargins(4, 4, 4, 4);
 
   acontainerLayout->addWidget(audio_effect_area);
 
   effects_area_layout->addWidget(acontainer);
+
+  emptyHint = new QLabel();
+  emptyHint->setObjectName(QStringLiteral("effectsEmptyHint"));
+  emptyHint->setAlignment(Qt::AlignCenter);
+  emptyHint->setWordWrap(true);
+  effects_area_layout->addWidget(emptyHint);
 
   effects_area_layout->addStretch();
 
@@ -506,12 +648,17 @@ void EffectControls::setup_ui() {
 void EffectControls::Retranslate() {
   panel_name = tr("Effects: ");
 
+  btnAddVideoEffect->setText(tr("Add Effect"));
   btnAddVideoEffect->setToolTip(tr("Add Video Effect"));
   lblVideoEffects->setText(tr("VIDEO EFFECTS"));
+  btnAddVideoTransition->setText(tr("Add Transition"));
   btnAddVideoTransition->setToolTip(tr("Add Video Transition"));
+  btnAddAudioEffect->setText(tr("Add Effect"));
   btnAddAudioEffect->setToolTip(tr("Add Audio Effect"));
   lblAudioEffects->setText(tr("AUDIO EFFECTS"));
+  btnAddAudioTransition->setText(tr("Add Transition"));
   btnAddAudioTransition->setToolTip(tr("Add Audio Transition"));
+  emptyHint->setText(tr("Select a clip to edit its effects."));
 
   UpdateTitle();
 }
@@ -626,10 +773,10 @@ void EffectControls::Load() {
     QVBoxLayout* layout;
 
     if (c->track() < 0) {
-      vcontainer->setVisible(true);
+      olive::ui::FluidMotion::Show(vcontainer);
       layout = video_effect_layout;
     } else {
-      acontainer->setVisible(true);
+      olive::ui::FluidMotion::Show(acontainer);
       layout = audio_effect_layout;
     }
 
@@ -692,7 +839,7 @@ void EffectControls::Load() {
   if (selected_clips_.size() > 0) {
     keyframeView->setEnabled(true);
 
-    headers->setVisible(true);
+    olive::ui::FluidMotion::Show(headers);
 
     QTimer::singleShot(50, this, SLOT(queue_post_update()));
   }
@@ -700,6 +847,12 @@ void EffectControls::Load() {
   // If the graph editor's currently active row is not part of the current effects, clear it
   if (!graph_editor_row_is_still_active) {
     panel_graph_editor->set_row(nullptr);
+  }
+
+  if (selected_clips_.isEmpty()) {
+    olive::ui::FluidMotion::Show(emptyHint);
+  } else {
+    olive::ui::FluidMotion::Hide(emptyHint);
   }
 
   UpdateTitle();
@@ -739,7 +892,8 @@ bool EffectControls::is_focused() {
 }
 
 EffectsArea::EffectsArea(QWidget* parent) :
-  QWidget(parent)
+  QWidget(parent),
+  scroll_motion_(nullptr)
 {}
 
 void EffectsArea::resizeEvent(QResizeEvent *)
@@ -748,5 +902,26 @@ void EffectsArea::resizeEvent(QResizeEvent *)
 }
 
 void EffectsArea::receive_wheel_event(QWheelEvent *e) {
-  QApplication::sendEvent(this, e);
+  if (e == nullptr || parent_widget == nullptr) {
+    return;
+  }
+  QScrollBar* bar = parent_widget->verticalScrollBar();
+  if (bar == nullptr) {
+    return;
+  }
+  if (scroll_motion_ == nullptr) {
+    scroll_motion_ = new olive::ui::SmoothScroll(bar, this);
+  }
+  int delta = e->angleDelta().y();
+  if (delta == 0) {
+    delta = -e->angleDelta().x();
+  }
+  if (delta != 0) {
+    const int amount = qRound(double(bar->singleStep()) * double(delta) / -120.0
+                              * olive::ui::ScrollWheelSensitivity());
+    scroll_motion_->ScrollBy(amount);
+    e->accept();
+  } else {
+    e->ignore();
+  }
 }

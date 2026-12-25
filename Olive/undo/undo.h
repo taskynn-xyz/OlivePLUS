@@ -589,13 +589,15 @@ public:
 
 class SetQVariant : public OliveAction {
 public:
-  SetQVariant(QVariant* itarget, const QVariant& iold, const QVariant& inew);
+  SetQVariant(QVariant* itarget, const QVariant& iold, const QVariant& inew,
+              EffectField* ifield = nullptr);
   virtual void doUndo() override;
   virtual void doRedo() override;
 private:
   QVariant* target;
   QVariant old_val;
   QVariant new_val;
+  EffectField* field;
 };
 
 class SetIsKeyframing : public OliveAction {

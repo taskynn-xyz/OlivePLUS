@@ -28,6 +28,9 @@ QWidget *FileField::CreateWidget(QWidget *existing)
 
 void FileField::UpdateWidgetValue(QWidget *widget, double timecode)
 {
+  if (qIsNaN(timecode)) {
+    return;
+  }
   EmbeddedFileChooser* efc = static_cast<EmbeddedFileChooser*>(widget);
 
   efc->blockSignals(true);

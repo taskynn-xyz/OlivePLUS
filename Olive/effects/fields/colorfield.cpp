@@ -25,6 +25,9 @@ QWidget *ColorField::CreateWidget(QWidget *existing)
 
 void ColorField::UpdateWidgetValue(QWidget *widget, double timecode)
 {
+  if (qIsNaN(timecode)) {
+    return;
+  }
   ColorButton* cb = static_cast<ColorButton*>(widget);
 
   cb->set_color(GetColorAt(timecode));

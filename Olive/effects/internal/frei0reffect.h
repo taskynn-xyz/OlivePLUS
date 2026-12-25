@@ -37,7 +37,7 @@ public:
     Frei0rEffect(Clip* c, const EffectMeta* em);
   ~Frei0rEffect();
 
-  virtual void process_image(double timecode, uint8_t* input, uint8_t* output, int size);
+  virtual void process_image(double timecode, uint8_t* input, uint8_t* output, int size, int width, int height, int stride);
 
   virtual void refresh();
 private:

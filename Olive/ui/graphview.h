@@ -23,22 +23,37 @@
 
 #include <QWidget>
 #include <QVector>
+#include <QColor>
+#include <QPointF>
+#include <QPainterPath>
+#include <QPixmap>
+#include <QRectF>
 
 #include "effects/effectrow.h"
 #include "effects/effectfields.h"
 
+namespace olive {
+  namespace styling {
+    struct Theme;
+  }
+}
+
 QColor get_curve_color(int index, int length);
+
+namespace olive { namespace ui { class SmoothScalar; } }
 
 class GraphView : public QWidget {
   Q_OBJECT
 public:
   GraphView(QWidget* parent = nullptr);
 
-  void paintEvent(QPaintEvent *event);
-  void mousePressEvent(QMouseEvent *event);
-  void mouseMoveEvent(QMouseEvent *event);
-  void mouseReleaseEvent(QMouseEvent *event);
-  void wheelEvent(QWheelEvent *event);
+  void paintEvent(QPaintEvent* event) override;
+  void mousePressEvent(QMouseEvent* event) override;
+  void mouseMoveEvent(QMouseEvent* event) override;
+  void mouseReleaseEvent(QMouseEvent* event) override;
+  void wheelEvent(QWheelEvent* event) override;
+  void leaveEvent(QEvent* event) override;
+  void keyPressEvent(QKeyEvent* event) override;
 
   void set_row(EffectRow* r);
 
@@ -48,31 +63,92 @@ public:
 
   void delete_selected_keys();
   void select_all();
+
+  int total_keyframe_count() const;
+  int selected_keyframe_count() const;
+  bool has_selection() const;
+
 signals:
   void x_scroll_changed(int);
   void y_scroll_changed(int);
   void zoom_changed(double, double);
   void selection_changed(bool, int);
+
+public slots:
+  void reset_view();
+  void set_view_to_selection();
+  void set_view_to_all();
+  void zoom_by(double factor);
+  void zoom_in();
+  void zoom_out();
+
 private:
+  struct CachedKey {
+    int field_index;
+    int key_index;
+    QPointF pos;
+  };
+
+  struct CachedSegment {
+    int field_index;
+    int add_type;
+    QPainterPath path;
+    QRectF bounds;
+  };
+
   int x_scroll;
   int y_scroll;
   bool mousedown;
+  bool panning;
   int start_x;
   int start_y;
 
   double x_zoom;
   double y_zoom;
 
+  olive::ui::SmoothScalar* x_zoom_motion_;
+  olive::ui::SmoothScalar* y_zoom_motion_;
+  olive::ui::SmoothScalar* x_scroll_motion_;
+  olive::ui::SmoothScalar* y_scroll_motion_;
+  bool applying_smooth_motion_;
+
   void set_scroll_x(int s);
   void set_scroll_y(int s);
   void set_zoom(double xz, double yz);
+  void zoom_at(double factor, bool zoom_x, bool zoom_y, const QPoint& anchor);
+  void set_view_to_rect(double x1, double y1, double x2, double y2);
 
-  int get_screen_x(double);
-  int get_screen_y(double);
-  long get_value_x(int);
-  double get_value_y(int);
+  double screen_x_time(double key_time) const;
+  double screen_x_sequence(double seq_frame) const;
+  double screen_y_value(double value) const;
+  long get_value_x(int screen_x) const;
+  double get_value_y(int screen_y) const;
+  long clip_in_frame() const;
+  long timeline_in_frame() const;
+  double sequence_frame_rate() const;
 
   void selection_update();
+  void nudge_selected_keys(long frame_delta, double value_delta);
+  void update_hover(const QPoint& pos);
+  bool is_key_selected(int field, int key) const;
+  QPointF key_screen_pos(int field_index, int key_index) const;
+  QPointF handle_screen_pos(int field_index, int key_index, bool post) const;
+
+  void ensure_cache();
+  void build_cache();
+  quint64 compute_cache_signature() const;
+  void draw_grid_lines(QPainter& p, const olive::styling::Theme& theme) const;
+  void draw_axis_labels(QPainter& p, const olive::styling::Theme& theme) const;
+  void draw_selection_overlay(QPainter& p, const olive::styling::Theme& theme) const;
+  void draw_playhead(QPainter& p, const olive::styling::Theme& theme) const;
+  void draw_empty_state(QPainter& p, const olive::styling::Theme& theme, const QString& message) const;
+  void draw_readout(QPainter& p, const olive::styling::Theme& theme) const;
+
+  QPixmap cache_pixmap_;
+  quint64 cache_signature_;
+  bool cache_valid_;
+  QVector<CachedKey> cached_keys_;
+  QVector<CachedSegment> cached_segments_;
 
   QVector<bool> field_visibility;
 
@@ -93,9 +169,6 @@ private:
 
   int current_handle;
 
-  void draw_lines(QPainter &p, bool vert);
-  void draw_line_text(QPainter &p, bool vert, int line_no, int line_pos, int next_line_pos);
-
   EffectRow* row;
 
   bool rect_select;
@@ -110,14 +183,20 @@ private:
   bool click_add;
   bool click_add_proc;
   EffectField* click_add_field;
+  int click_add_field_index;
   int click_add_key;
   int click_add_type;
+
+  bool mouse_inside_;
+  QPoint mouse_pos_;
+  int hovered_key_field_;
+  int hovered_key_index_;
+  int hovered_handle_type_;
+  int hovered_handle_field_;
+  int hovered_handle_key_;
+
 private slots:
   void show_context_menu(const QPoint& pos);
-  void reset_view();
-  void set_view_to_selection();
-  void set_view_to_all();
-  void set_view_to_rect(int x1, double y1, int x2, double y2);
 };
 
 #endif // GRAPHVIEW_H

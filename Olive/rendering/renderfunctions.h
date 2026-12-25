@@ -61,6 +61,14 @@ struct ComposeSequenceParams {
     Sequence* seq;
 
     /**
+     * @brief Frame to render, or -1 to use Sequence::playhead
+     *
+     * The render thread uses this to render and cache the same frame even when the
+     * playhead moves while a frame is still rendering.
+     */
+    long playhead;
+
+    /**
      * @brief Array to store the nested sequence hierarchy
      *
      * Should be left empty. This array gets passed around compose_sequence() as it calls itself recursively to

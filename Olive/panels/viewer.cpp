@@ -51,11 +51,13 @@ extern "C" {
 #include "undo/undostack.h"
 #include "ui/audiomonitor.h"
 #include "rendering/renderfunctions.h"
+#include "rendering/playbackcache.h"
 #include "ui/viewercontainer.h"
 #include "ui/labelslider.h"
 #include "ui/timelineheader.h"
 #include "ui/resizablescrollbar.h"
 #include "ui/icons.h"
+#include "ui/smoothmotion.h"
 #include "ui/mainwindow.h"
 #include "global/global.h"
 #include "global/debug.h"
@@ -68,16 +70,37 @@ Viewer::Viewer(QWidget *parent) :
   playing(false),
   media(nullptr),
   seq(nullptr),
+  main_sequence(false),
   created_sequence(false),
+  cached_end_frame(-1),
+  cached_end_timecode_frame(-1),
+  cached_end_timecode_rate(0.0),
+  cached_end_timecode_view(-1),
   minimum_zoom(1.0),
+  horizontal_scroll_motion_(nullptr),
+  waveform_zoom_motion_(nullptr),
+  waveform_zoom_anchor_frame_(0.0),
+  waveform_zoom_anchor_x_(0),
+  applying_waveform_zoom_(false),
   cue_recording_internal(false),
   playback_speed(0)
 {
   setup_ui();
 
+  horizontal_scroll_motion_ = new olive::ui::SmoothScroll(horizontal_bar, this);
+  waveform_zoom_motion_ = new olive::ui::SmoothScalar(this);
+  connect(waveform_zoom_motion_, &olive::ui::SmoothScalar::valueChanged, this, [this](double v) {
+    if (!applying_waveform_zoom_) {
+      apply_waveform_zoom_anchored(v, waveform_zoom_anchor_frame_, waveform_zoom_anchor_x_);
+    }
+  });
+
   headers->viewer = this;
   headers->snapping = false;
   headers->show_text(false);
+  connect(headers, &TimelineHeader::wheel_zoom, this, [this](double factor, int anchor_x) {
+    zoom_by(factor, anchor_x);
+  });
   viewer_container->viewer = this;
   viewer_widget = viewer_container->child;
   viewer_widget->viewer = this;
@@ -92,6 +115,7 @@ Viewer::Viewer(QWidget *parent) :
 
   recording_flasher.setInterval(500);
 
+  playback_updater.setTimerType(Qt::PreciseTimer);
   connect(&playback_updater, SIGNAL(timeout()), this, SLOT(timer_update()));
   connect(&recording_flasher, SIGNAL(timeout()), this, SLOT(recording_flasher_update()));
   connect(horizontal_bar, SIGNAL(valueChanged(int)), headers, SLOT(set_scroll(int)));
@@ -426,14 +450,19 @@ void Viewer::play(bool in_to_out) {
     playing = true;
     SetAudioWakeObject(this);
     set_playpause_icon(false);
-    start_msecs = QDateTime::currentMSecsSinceEpoch();
+    playback_clock_.restart();
 
     timer_update();
   }
 }
 
 void Viewer::play_wake() {
-  start_msecs = QDateTime::currentMSecsSinceEpoch();
+  // Continue from the frame currently shown. Resetting the clock without moving
+  // playhead_start would make the playhead jump backwards on the next tick.
+  if (seq != nullptr) {
+    playhead_start = seq->playhead;
+  }
+  playback_clock_.restart();
   playback_updater.start();
   if (audio_thread != nullptr) audio_thread->notifyReceiver();
 }
@@ -486,15 +515,36 @@ void Viewer::update_playhead_timecode(long p) {
 }
 
 void Viewer::update_end_timecode() {
-  end_timecode->setText((seq == nullptr) ? frame_to_timecode(0, olive::CurrentConfig.timecode_view, 30) : frame_to_timecode(seq->getEndFrame(), olive::CurrentConfig.timecode_view, seq->frame_rate));
+  const int view = olive::CurrentConfig.timecode_view;
+  const double frame_rate = (seq == nullptr) ? 30.0 : seq->frame_rate;
+  const long end_frame = (seq == nullptr) ? 0 : seq->getEndFrame();
+  if (end_frame == cached_end_timecode_frame
+      && qFuzzyCompare(frame_rate, cached_end_timecode_rate)
+      && view == cached_end_timecode_view) {
+    return;
+  }
+  cached_end_timecode_frame = end_frame;
+  cached_end_timecode_rate = frame_rate;
+  cached_end_timecode_view = view;
+  cached_end_timecode = frame_to_timecode(end_frame, view, frame_rate);
+  end_timecode->setText(cached_end_timecode);
 }
 
 void Viewer::update_header_zoom() {
   if (seq != nullptr) {
     long sequenceEndFrame = seq->getEndFrame();
     if (cached_end_frame != sequenceEndFrame) {
+      cached_end_frame = sequenceEndFrame;
       minimum_zoom = (sequenceEndFrame > 0) ? ((double) headers->width() / (double) sequenceEndFrame) : 1;
-      headers->update_zoom(qMax(headers->get_zoom(), minimum_zoom));
+      const double target_zoom = qMax(headers->get_zoom(), minimum_zoom);
+      if (!qFuzzyCompare(headers->get_zoom(), target_zoom)) {
+        headers->update_zoom(target_zoom);
+      }
+      if (waveform_zoom_motion_ != nullptr) {
+        applying_waveform_zoom_ = true;
+        waveform_zoom_motion_->SnapTo(headers->get_zoom());
+        applying_waveform_zoom_ = false;
+      }
       set_sb_max();
       viewer_widget->waveform_zoom = headers->get_zoom();
     } else {
@@ -586,7 +636,66 @@ void Viewer::set_out_point() {
 
 void Viewer::set_zoom(bool in) {
   if (seq != nullptr) {
-    set_zoom_value(in ? headers->get_zoom()*2 : qMax(minimum_zoom, headers->get_zoom()*0.5));
+    zoom_by(in ? 2.0 : 0.5, -1);
+  }
+}
+
+void Viewer::zoom_by(double factor, int anchor_x) {
+  if (seq == nullptr || !qIsFinite(factor) || factor <= 0.0) {
+    return;
+  }
+  if (viewer_widget->waveform) {
+    if (waveform_zoom_motion_ == nullptr) {
+      set_zoom_value(qMax(minimum_zoom, headers->get_zoom() * factor));
+      return;
+    }
+
+    const double base_zoom = waveform_zoom_motion_->active()
+        ? waveform_zoom_motion_->target() : headers->get_zoom();
+    const double target_zoom = qMax(minimum_zoom, base_zoom * factor);
+    if (qFuzzyCompare(target_zoom, base_zoom)) {
+      return;
+    }
+
+    const int bar_width = qMax(1, horizontal_bar->width());
+    if (olive::ui::ZoomAroundCursor() && anchor_x >= 0) {
+      waveform_zoom_anchor_x_ = qBound(0, anchor_x, bar_width - 1);
+      waveform_zoom_anchor_frame_ = double(horizontal_bar->value() + waveform_zoom_anchor_x_)
+          / qMax(0.001, headers->get_zoom());
+    } else {
+      waveform_zoom_anchor_x_ = bar_width / 2;
+      waveform_zoom_anchor_frame_ = double(seq->playhead);
+    }
+
+    const int duration = olive::ui::SmoothZoomDuration();
+    if (duration <= 0) {
+      applying_waveform_zoom_ = true;
+      waveform_zoom_motion_->SnapTo(target_zoom);
+      applying_waveform_zoom_ = false;
+      apply_waveform_zoom_anchored(target_zoom, waveform_zoom_anchor_frame_, waveform_zoom_anchor_x_);
+    } else {
+      waveform_zoom_motion_->SetTarget(target_zoom, duration);
+    }
+  } else if (viewer_container != nullptr) {
+    viewer_container->zoom_by(factor);
+  }
+}
+
+void Viewer::scroll_waveform_from_wheel(QWheelEvent* event) {
+  if (event == nullptr || horizontal_bar == nullptr) {
+    return;
+  }
+  int delta = event->angleDelta().y();
+  if (delta == 0) {
+    delta = -event->angleDelta().x();
+  }
+  if (delta == 0) {
+    return;
+  }
+  const int amount = qRound(double(horizontal_bar->singleStep()) * double(delta) / -120.0
+                            * olive::ui::ScrollWheelSensitivity());
+  if (horizontal_scroll_motion_ != nullptr) {
+    horizontal_scroll_motion_->ScrollBy(amount);
   }
 }
 
@@ -611,7 +720,7 @@ void Viewer::update_window_title() {
   setWindowTitle(QString("%1: %2").arg(panel_name, name));
 }
 
-void Viewer::set_zoom_value(double d) {
+void Viewer::apply_waveform_zoom_anchored(double d, double anchor_frame, int anchor_x) {
   headers->update_zoom(d);
   if (viewer_widget->waveform) {
     viewer_widget->waveform_zoom = d;
@@ -619,9 +728,24 @@ void Viewer::set_zoom_value(double d) {
   }
   if (seq != nullptr) {
     set_sb_max();
-    if (!horizontal_bar->is_resizing())
-      center_scroll_to_playhead(horizontal_bar, headers->get_zoom(), seq->playhead);
+    if (!horizontal_bar->is_resizing()) {
+      const int target_scroll = qBound(0,
+                                       qRound(anchor_frame * headers->get_zoom() - double(anchor_x)),
+                                       horizontal_bar->maximum());
+      horizontal_bar->setValue(target_scroll);
+    }
   }
+}
+
+void Viewer::set_zoom_value(double d) {
+  const double frame = (seq != nullptr) ? double(seq->playhead) : 0.0;
+  const int anchor_x = (horizontal_bar != nullptr) ? qMax(0, horizontal_bar->width()) / 2 : 0;
+  if (waveform_zoom_motion_ != nullptr) {
+    applying_waveform_zoom_ = true;
+    waveform_zoom_motion_->SnapTo(d);
+    applying_waveform_zoom_ = false;
+  }
+  apply_waveform_zoom_anchored(d, frame, anchor_x);
 }
 
 void Viewer::set_sb_max() {
@@ -670,9 +794,11 @@ void Viewer::setup_ui() {
   layout->addWidget(horizontal_bar);
 
   QWidget* lower_controls = new QWidget();
+  lower_controls->setObjectName("viewerControls");
 
   QHBoxLayout* lower_control_layout = new QHBoxLayout(lower_controls);
-  lower_control_layout->setMargin(0);
+  lower_control_layout->setContentsMargins(4, 3, 4, 3);
+  lower_control_layout->setSpacing(6);
 
   QSizePolicy timecode_container_policy(QSizePolicy::Minimum, QSizePolicy::Maximum);
   QSizePolicy lower_control_policy(QSizePolicy::Maximum, QSizePolicy::Maximum);
@@ -697,7 +823,7 @@ void Viewer::setup_ui() {
   playback_controls->setSizePolicy(lower_control_policy);
 
   QHBoxLayout* playback_control_layout = new QHBoxLayout(playback_controls);
-  playback_control_layout->setSpacing(0);
+  playback_control_layout->setSpacing(2);
   playback_control_layout->setMargin(0);
   playback_control_layout->addStretch();
 
@@ -712,6 +838,7 @@ void Viewer::setup_ui() {
   playback_control_layout->addWidget(prev_frame_button);
 
   play_button = new QPushButton();
+  play_button->setObjectName("viewerPlayButton");
   play_button->setIcon(olive::icon::ViewerPlay);
   connect(play_button, SIGNAL(clicked(bool)), this, SLOT(toggle_play()));
   playback_control_layout->addWidget(play_button);
@@ -735,7 +862,7 @@ void Viewer::setup_ui() {
   right_controls->setSizePolicy(lower_control_policy);
 
   QHBoxLayout* right_control_layout = new QHBoxLayout(right_controls);
-  right_control_layout->setSpacing(0);
+  right_control_layout->setSpacing(4);
   right_control_layout->setMargin(0);
   right_control_layout->addStretch();
 
@@ -756,6 +883,7 @@ void Viewer::setup_ui() {
   // Preview quality: the button itself shows the current divisor ("Full", "1/2", ...) and opens
   // the list of options. It only changes how the preview is rendered, never an export.
   preview_quality_button = new QPushButton();
+  preview_quality_button->setObjectName("previewQualityButton");
   preview_quality_button->setMinimumWidth(52);
 
   preview_quality_menu = new QMenu(preview_quality_button);
@@ -784,6 +912,7 @@ void Viewer::setup_ui() {
   end_timecode_layout->setMargin(0);
 
   end_timecode = new QLabel();
+  end_timecode->setObjectName("viewerTimecode");
   end_timecode->setAlignment(Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter);
   end_timecode_layout->addWidget(end_timecode);
 
@@ -917,7 +1046,9 @@ void Viewer::update_playhead() {
 void Viewer::timer_update() {
   previous_playhead = seq->playhead;
 
-  seq->playhead = qMax(0, qRound(playhead_start + ((QDateTime::currentMSecsSinceEpoch()-start_msecs) * 0.001 * seq->frame_rate * playback_speed)));
+  const qint64 elapsed_ms = playback_clock_.isValid() ? playback_clock_.elapsed() : 0;
+  seq->playhead = qMax(0, qRound(playhead_start
+                                    + (elapsed_ms * 0.001 * seq->frame_rate * playback_speed)));
 
   if (olive::CurrentConfig.seek_also_selects) {
     panel_timeline->select_from_playhead();
@@ -958,7 +1089,7 @@ void Viewer::recording_flasher_update() {
 }
 
 void Viewer::resize_move(double d) {
-  set_zoom_value(headers->get_zoom()*d);
+  set_zoom_value(headers->get_zoom() * d);
 }
 
 void Viewer::drag_video_only()
@@ -994,6 +1125,9 @@ void Viewer::clean_created_seq() {
 void Viewer::set_sequence(bool main, SequencePtr s) {
   pause();
 
+  // a different sequence must not reuse frames from the previous one
+  PlaybackCache::instance().Invalidate();
+
   reset_all_audio();
 
   viewer_widget->wait_until_render_is_paused();
@@ -1010,6 +1144,11 @@ void Viewer::set_sequence(bool main, SequencePtr s) {
 
 
   seq = (main) ? olive::ActiveSequence : s;
+
+  // a new sequence needs its end-frame limits and timecode label rebuilt
+  cached_end_frame = -1;
+  cached_end_timecode_frame = -1;
+  cached_end_timecode.clear();
 
   bool null_sequence = (seq == nullptr);
 

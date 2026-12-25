@@ -171,6 +171,8 @@ SOURCES += \
     undo/undostack.cpp \
     effects/internal/richtexteffect.cpp \
     ui/blur.cpp \
+    ui/fluidmotion.cpp \
+    ui/smoothmotion.cpp \
     ui/menu.cpp \
     timeline/mediaimportdata.cpp \
     dialogs/autocutsilencedialog.cpp \
@@ -303,6 +305,8 @@ HEADERS += \
     undo/undostack.h \
     effects/internal/richtexteffect.h \
     ui/blur.h \
+    ui/fluidmotion.h \
+    ui/smoothmotion.h \
     ui/menu.h \
     timeline/mediaimportdata.h \
     dialogs/autocutsilencedialog.h \

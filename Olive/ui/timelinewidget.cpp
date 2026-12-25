@@ -21,7 +21,10 @@
 #include "timelinewidget.h"
 
 #include <QPainter>
+#include <QPainterPath>
+#include <QLinearGradient>
 #include <QColor>
+#include <cstring>
 #include <QMouseEvent>
 #include <QObject>
 #include <QVariant>
@@ -33,6 +36,7 @@
 #include <QToolTip>
 #include <QInputDialog>
 #include <QStatusBar>
+#include <QHash>
 #include <QLineEdit>
 #include <QKeyEvent>
 #include <QShortcut>
@@ -55,6 +59,8 @@
 #include "ui/cursors.h"
 #include "ui/menuhelper.h"
 #include "ui/menu.h"
+#include "ui/styling.h"
+#include "ui/smoothmotion.h"
 #include "ui/focusfilter.h"
 #include "dialogs/clippropertiesdialog.h"
 #include "global/debug.h"
@@ -64,10 +70,423 @@
 #define MAX_TEXT_WIDTH 20
 #define TRANSITION_BETWEEN_RANGE 40
 
+namespace {
+
+enum ClipBadgeKind {
+  CLIP_BADGE_VIDEO,
+  CLIP_BADGE_AUDIO,
+  CLIP_BADGE_IMAGE,
+  CLIP_BADGE_SEQUENCE,
+  CLIP_BADGE_TEXT,
+  CLIP_BADGE_SHAPE,
+  CLIP_BADGE_SOLID,
+  CLIP_BADGE_CAMERA,
+  CLIP_BADGE_NULL,
+  CLIP_BADGE_ADJUSTMENT,
+  CLIP_BADGE_3D
+};
+
+bool clip_has_effect(Clip* clip, int internal) {
+  if (clip == nullptr) {
+    return false;
+  }
+  for (int i = 0; i < clip->effects.size(); i++) {
+    const EffectPtr& effect = clip->effects.at(i);
+    if (effect != nullptr && effect->meta != nullptr && effect->meta->internal == internal) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool clip_has_text_effect(Clip* clip) {
+  return clip_has_effect(clip, EFFECT_INTERNAL_TEXT)
+      || clip_has_effect(clip, EFFECT_INTERNAL_RICHTEXT)
+      || clip_has_effect(clip, EFFECT_INTERNAL_TITLE);
+}
+
+QVector<ClipBadgeKind> clip_badges(Clip* clip) {
+  QVector<ClipBadgeKind> badges;
+  if (clip == nullptr) {
+    return badges;
+  }
+
+  bool has_primary = false;
+
+  if (clip->IsCameraLayer()) {
+    badges.append(CLIP_BADGE_CAMERA);
+    has_primary = true;
+  } else if (clip->IsAdjustmentLayer()) {
+    badges.append(CLIP_BADGE_ADJUSTMENT);
+    has_primary = true;
+  } else if (clip->IsNullLayer()) {
+    badges.append(CLIP_BADGE_NULL);
+    has_primary = true;
+  } else if (clip->media() != nullptr) {
+    switch (clip->media()->get_type()) {
+    case MEDIA_TYPE_FOOTAGE:
+      if (clip->track() >= 0) {
+        badges.append(CLIP_BADGE_AUDIO);
+      } else {
+        FootageStream* stream = clip->media_stream();
+        if (stream != nullptr && stream->infinite_length) {
+          badges.append(CLIP_BADGE_IMAGE);
+        } else {
+          badges.append(CLIP_BADGE_VIDEO);
+        }
+      }
+      has_primary = true;
+      break;
+    case MEDIA_TYPE_SEQUENCE:
+      badges.append(CLIP_BADGE_SEQUENCE);
+      has_primary = true;
+      break;
+    default:
+      break;
+    }
+  }
+
+  if (!has_primary) {
+    if (clip_has_text_effect(clip)) {
+      badges.append(CLIP_BADGE_TEXT);
+      has_primary = true;
+    } else if (clip_has_effect(clip, EFFECT_INTERNAL_SHAPE)) {
+      badges.append(CLIP_BADGE_SHAPE);
+      has_primary = true;
+    } else if (clip_has_effect(clip, EFFECT_INTERNAL_SOLID)) {
+      badges.append(CLIP_BADGE_SOLID);
+      has_primary = true;
+    } else if (clip_has_effect(clip, EFFECT_INTERNAL_CAMERA)) {
+      badges.append(CLIP_BADGE_CAMERA);
+      has_primary = true;
+    } else if (clip_has_effect(clip, EFFECT_INTERNAL_TONE)) {
+      badges.append(CLIP_BADGE_AUDIO);
+      has_primary = true;
+    }
+  }
+
+  // A media clip with a text effect has two useful kinds, so show both.
+  if (has_primary && clip->media() != nullptr && clip_has_text_effect(clip)
+      && !badges.contains(CLIP_BADGE_TEXT)) {
+    badges.append(CLIP_BADGE_TEXT);
+  }
+
+  // A cube marks any layer that has a 3D Transform (including 3D null layers).
+  if (clip_has_effect(clip, EFFECT_INTERNAL_TRANSFORM_3D) && !badges.contains(CLIP_BADGE_3D)) {
+    badges.append(CLIP_BADGE_3D);
+  }
+
+  return badges;
+}
+
+QString clip_badge_name(ClipBadgeKind kind) {
+  switch (kind) {
+  case CLIP_BADGE_VIDEO: return QObject::tr("Video");
+  case CLIP_BADGE_AUDIO: return QObject::tr("Audio");
+  case CLIP_BADGE_IMAGE: return QObject::tr("Image");
+  case CLIP_BADGE_SEQUENCE: return QObject::tr("Sequence");
+  case CLIP_BADGE_TEXT: return QObject::tr("Text");
+  case CLIP_BADGE_SHAPE: return QObject::tr("Shape");
+  case CLIP_BADGE_SOLID: return QObject::tr("Solid");
+  case CLIP_BADGE_CAMERA: return QObject::tr("Camera");
+  case CLIP_BADGE_NULL: return QObject::tr("Null");
+  case CLIP_BADGE_ADJUSTMENT: return QObject::tr("Adjustment");
+  case CLIP_BADGE_3D: return QObject::tr("3D Transform");
+  }
+  return QString();
+}
+
+void draw_clip_badge_icon(QPainter& p, ClipBadgeKind kind, const QRectF& rect, const QColor& color) {
+  p.save();
+  const qreal stroke = qMax(1.0, rect.width() / 10.0);
+  const QPen pen(color, stroke);
+  auto X = [&rect](qreal value) { return rect.left() + rect.width() * value / 12.0; };
+  auto Y = [&rect](qreal value) { return rect.top() + rect.height() * value / 12.0; };
+  auto R = [&X, &Y](qreal x, qreal y, qreal w, qreal h) {
+    return QRectF(X(x), Y(y), X(x + w) - X(x), Y(y + h) - Y(y));
+  };
+
+  switch (kind) {
+  case CLIP_BADGE_VIDEO:
+  {
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(R(1.0, 2.0, 10.0, 8.0), 2.0, 2.0);
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+    QPolygonF play;
+    play << QPointF(X(4.7), Y(4.0)) << QPointF(X(8.6), Y(6.0)) << QPointF(X(4.7), Y(8.0));
+    p.drawPolygon(play);
+    break;
+  }
+  case CLIP_BADGE_AUDIO:
+  {
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+    QPolygonF speaker;
+    speaker << QPointF(X(1.0), Y(4.4)) << QPointF(X(3.4), Y(4.4))
+            << QPointF(X(6.3), Y(2.0)) << QPointF(X(6.3), Y(10.0))
+            << QPointF(X(3.4), Y(7.6)) << QPointF(X(1.0), Y(7.6));
+    p.drawPolygon(speaker);
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+    p.drawArc(R(4.8, 3.4, 3.2, 5.2), -52 * 16, 104 * 16);
+    p.drawArc(R(6.1, 2.0, 4.0, 8.0), -48 * 16, 96 * 16);
+    break;
+  }
+  case CLIP_BADGE_IMAGE:
+  {
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(R(1.0, 2.0, 10.0, 8.0), 1.6, 1.6);
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+    p.drawEllipse(R(2.7, 3.6, 2.0, 2.0));
+    QPolygonF mountain;
+    mountain << QPointF(X(2.0), Y(9.0)) << QPointF(X(5.1), Y(5.7))
+             << QPointF(X(7.1), Y(8.0)) << QPointF(X(8.5), Y(6.5))
+             << QPointF(X(10.4), Y(9.0));
+    p.drawPolygon(mountain);
+    break;
+  }
+  case CLIP_BADGE_SEQUENCE:
+  {
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(R(3.8, 1.5, 7.5, 6.2), 1.2, 1.2);
+    p.setPen(QPen(color, stroke));
+    p.drawRoundedRect(R(1.0, 4.6, 8.2, 6.0), 1.2, 1.2);
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+    p.drawRoundedRect(R(2.6, 6.2, 5.0, 1.0), 0.4, 0.4);
+    p.drawRoundedRect(R(2.6, 8.0, 3.5, 1.0), 0.4, 0.4);
+    break;
+  }
+  case CLIP_BADGE_TEXT:
+  {
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+    p.drawRoundedRect(R(2.2, 2.4, 7.6, 1.6), 0.4, 0.4);
+    p.drawRoundedRect(R(5.2, 2.4, 1.6, 7.6), 0.4, 0.4);
+    p.drawRoundedRect(R(3.7, 9.0, 4.6, 1.4), 0.4, 0.4);
+    break;
+  }
+  case CLIP_BADGE_SHAPE:
+  {
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+    QPolygonF star;
+    for (int i = 0; i < 10; i++) {
+      const qreal angle = -M_PI / 2.0 + i * M_PI / 5.0;
+      const qreal radius = (i % 2 == 0) ? 5.2 : 2.2;
+      star << QPointF(X(6.0 + radius * qCos(angle)), Y(6.2 + radius * qSin(angle)));
+    }
+    p.drawPolygon(star);
+    break;
+  }
+  case CLIP_BADGE_SOLID:
+  {
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+    p.drawRoundedRect(R(2.2, 2.2, 7.6, 7.6), 1.4, 1.4);
+    break;
+  }
+  case CLIP_BADGE_CAMERA:
+  {
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+    p.drawRoundedRect(R(4.0, 1.8, 3.6, 2.0), 0.6, 0.6);
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(R(1.0, 3.4, 10.0, 6.8), 1.6, 1.6);
+    p.drawEllipse(R(3.7, 4.7, 4.2, 4.2));
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+    p.drawEllipse(R(5.2, 6.2, 1.2, 1.2));
+    break;
+  }
+  case CLIP_BADGE_NULL:
+  {
+    QPen dashed(color, stroke);
+    dashed.setStyle(Qt::DashLine);
+    p.setPen(dashed);
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(R(2.0, 2.0, 8.0, 8.0), 1.6, 1.6);
+    break;
+  }
+  case CLIP_BADGE_ADJUSTMENT:
+  {
+    QPainterPath half;
+    half.moveTo(X(6.0), Y(1.5));
+    half.arcTo(R(1.5, 1.5, 9.0, 9.0), 90.0, -180.0);
+    half.closeSubpath();
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+    p.drawPath(half);
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+    p.drawEllipse(R(1.5, 1.5, 9.0, 9.0));
+    break;
+  }
+  case CLIP_BADGE_3D:
+  {
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+    QPolygonF hexagon;
+    hexagon << QPointF(X(6.0), Y(1.0)) << QPointF(X(10.5), Y(3.5))
+            << QPointF(X(10.5), Y(8.5)) << QPointF(X(6.0), Y(11.0))
+            << QPointF(X(1.5), Y(8.5)) << QPointF(X(1.5), Y(3.5));
+    p.drawPolygon(hexagon);
+    p.drawLine(QPointF(X(1.5), Y(3.5)), QPointF(X(6.0), Y(6.0)));
+    p.drawLine(QPointF(X(10.5), Y(3.5)), QPointF(X(6.0), Y(6.0)));
+    p.drawLine(QPointF(X(6.0), Y(6.0)), QPointF(X(6.0), Y(11.0)));
+    break;
+  }
+  }
+  p.restore();
+}
+
+void draw_clip_badges(QPainter& p, Clip* clip, QRect& text_rect, const QRect& visible_rect) {
+  const QVector<ClipBadgeKind> badges = clip_badges(clip);
+  if (badges.isEmpty() || clip == nullptr) {
+    return;
+  }
+
+  const int badge_height = qMin(16, qMax(12, p.fontMetrics().height() - 1));
+  const int pill_width = badge_height + 2;
+  const int gap = 2;
+  const int margin = 3;
+
+  const int right_limit = qMin(visible_rect.right() - margin, text_rect.right() + 1);
+  int y = visible_rect.top() + olive::timeline::kClipTextPadding;
+  if (y + badge_height > visible_rect.bottom()) {
+    y = visible_rect.bottom() - badge_height - 1;
+  }
+  if (y < visible_rect.top() || right_limit - pill_width < visible_rect.left() + margin) {
+    return;
+  }
+
+  struct PlacedBadge {
+    ClipBadgeKind kind;
+    QRect rect;
+  };
+  QVector<PlacedBadge> placed;
+  int x = right_limit;
+  for (int i = 0; i < badges.size(); i++) {
+    const int left = x - pill_width + 1;
+    if (left < visible_rect.left() + margin) {
+      break;
+    }
+    PlacedBadge badge;
+    badge.kind = badges.at(i);
+    badge.rect = QRect(left, y, pill_width, badge_height);
+    placed.append(badge);
+    x = left - gap;
+  }
+
+  if (placed.isEmpty()) {
+    return;
+  }
+
+  const int badges_left = x + gap + 1;
+  if (badges_left > text_rect.left()) {
+    text_rect.setRight(qMin(text_rect.right(), badges_left - 3));
+  }
+
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing, true);
+  const QColor icon_color = clip->enabled() ? QColor(245, 245, 245) : QColor(205, 205, 205, 180);
+  const QColor pill_color = clip->enabled() ? QColor(0, 0, 0, 150) : QColor(0, 0, 0, 100);
+  const QColor border_color = clip->enabled() ? QColor(255, 255, 255, 48) : QColor(255, 255, 255, 28);
+
+  for (int i = 0; i < placed.size(); i++) {
+    const QRect& badge_rect = placed.at(i).rect;
+    p.setPen(Qt::NoPen);
+    p.setBrush(pill_color);
+    p.drawRoundedRect(QRectF(badge_rect), 3.0, 3.0);
+    p.setPen(QPen(border_color, 1.0));
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(QRectF(badge_rect).adjusted(0.5, 0.5, -0.5, -0.5), 2.5, 2.5);
+
+    const QRectF icon_rect(badge_rect.x() + 2.0, badge_rect.y() + 2.0,
+                           badge_rect.width() - 4.0, badge_rect.height() - 4.0);
+    draw_clip_badge_icon(p, placed.at(i).kind, icon_rect, icon_color);
+  }
+  p.restore();
+}
+
+QColor clip_display_color(Clip* clip) {
+  if (clip == nullptr) {
+    return QColor(110, 110, 110);
+  }
+  if (clip->enabled()) {
+    return clip->color();
+  }
+  const QColor base = clip->color();
+  const int gray = qRound(base.red() * 0.299 + base.green() * 0.587 + base.blue() * 0.114);
+  return QColor::fromHsv(qMax(0, base.hsvHue()), base.hsvSaturation() / 5, qBound(72, gray, 104));
+}
+
+QColor clip_text_color(const QColor& background, bool enabled) {
+  const int luminance = qRound(background.red() * 0.299 + background.green() * 0.587 + background.blue() * 0.114);
+  if (!enabled) {
+    return luminance > 140 ? QColor(40, 42, 46, 210) : QColor(226, 229, 233, 185);
+  }
+  return luminance > 150 ? QColor(20, 22, 26, 235) : QColor(248, 250, 252, 240);
+}
+
+void draw_clip_card_background(QPainter& p, const QRectF& rect, const QColor& base, bool enabled, qreal radius) {
+  QColor top = base.lighter(114);
+  QColor bottom = base.darker(118);
+  if (!enabled) {
+    top = base.lighter(108);
+    bottom = base.darker(112);
+  }
+
+  QLinearGradient gradient(rect.topLeft(), rect.bottomLeft());
+  gradient.setColorAt(0.0, top);
+  gradient.setColorAt(0.48, base);
+  gradient.setColorAt(1.0, bottom);
+
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing, true);
+  p.setPen(Qt::NoPen);
+  p.setBrush(gradient);
+  p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+
+  // soft top sheen so the clip reads as a raised card
+  const qreal sheen_height = qMin(10.0, qMax(2.0, rect.height() * 0.35));
+  if (rect.width() > 6.0 && rect.height() > 4.0) {
+    QRectF sheen(rect.left() + 1.5, rect.top() + 1.0, rect.width() - 3.0, sheen_height);
+    QLinearGradient gloss(sheen.topLeft(), sheen.bottomLeft());
+    gloss.setColorAt(0.0, QColor(255, 255, 255, enabled ? 64 : 32));
+    gloss.setColorAt(1.0, QColor(255, 255, 255, 0));
+    p.setBrush(gloss);
+    p.drawRoundedRect(sheen, qMax(1.0, radius - 1.0), qMax(1.0, radius - 1.0));
+  }
+  p.restore();
+}
+
+void draw_clip_card_border(QPainter& p, const QRectF& rect, const QColor& base, bool enabled, qreal radius) {
+  QColor border = enabled ? base.darker(175) : QColor(48, 50, 54);
+  border.setAlpha(enabled ? 210 : 170);
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing, true);
+  p.setBrush(Qt::NoBrush);
+  p.setPen(QPen(border, 1.0));
+  p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+  p.restore();
+}
+
+} // namespace
+
 TimelineWidget::TimelineWidget(QWidget *parent) : QWidget(parent) {
   selection_command = nullptr;
   self_created_sequence = nullptr;
+  base_signature_ = 0;
+  base_cache_valid_ = false;
   scroll = 0;
+  scroll_motion_ = nullptr;
 
   bottom_align = false;
   track_resizing = false;
@@ -210,26 +629,9 @@ void TimelineWidget::show_context_menu(const QPoint& pos) {
           }
         }
 
-        // Parent choices are limited to the layers directly above and below the selection. A rig
-        // lives next to the clips it drives, so the whole sequence doesn't need to be listed (and
-        // an existing parent is always kept in the list, even if it sits on another track).
-        int parent_track_min = 0;
-        int parent_track_max = 0;
-        bool have_parent_track = false;
-        for (int i=0;i<selected_clips.size();i++) {
-          const int selected_track = selected_clips.at(i)->track();
-          if (selected_track >= 0) {
-            continue;
-          }
-          if (!have_parent_track) {
-            parent_track_min = parent_track_max = selected_track;
-            have_parent_track = true;
-          } else {
-            parent_track_min = qMin(parent_track_min, selected_track);
-            parent_track_max = qMax(parent_track_max, selected_track);
-          }
-        }
-
+        // Parent choices are limited to the layers directly above and below each selected clip's
+        // own track. The same track is never listed (an existing parent is still kept checked so
+        // opening the menu never hides the current link).
         QAction* no_parent_action = parent_menu->addAction(tr("None"));
         no_parent_action->setCheckable(true);
         no_parent_action->setData(QVariant::fromValue<quintptr>(0));
@@ -248,9 +650,9 @@ void TimelineWidget::show_context_menu(const QPoint& pos) {
               continue;
             }
 
-            // only the track above and the track below the selection are offered as parents
+            // only the track above and the track below each selected layer are offered as parents
             if (candidate != common_parent
-                && !track_is_adjacent_to(candidate->track(), parent_track_min, parent_track_max)) {
+                && !track_is_adjacent_to_selection(selected_clips, candidate->track())) {
               continue;
             }
 
@@ -298,6 +700,15 @@ void TimelineWidget::tooltip_timer_timeout() {
         // make the parenting link visible without having to open the properties dialog
         if (c->parent() != nullptr) {
           tooltip += tr("\nParent: %1").arg(c->parent()->name());
+        }
+
+        const QVector<ClipBadgeKind> badges = clip_badges(c.get());
+        if (!badges.isEmpty()) {
+          QStringList badge_names;
+          for (int i = 0; i < badges.size(); i++) {
+            badge_names.append(clip_badge_name(badges.at(i)));
+          }
+          tooltip += tr("\nType: %1").arg(badge_names.join(QStringLiteral(", ")));
         }
 
         QToolTip::showText(QCursor::pos(), tooltip);
@@ -583,11 +994,8 @@ void TimelineWidget::wheelEvent(QWheelEvent *event) {
   bool ctrl = (event->modifiers() & Qt::ControlModifier);
   bool alt = (event->modifiers() & Qt::AltModifier);
 
-  // "Scroll Zooms" false + Control up  : not zooming
-  // "Scroll Zooms" false + Control down:     zooming
-  // "Scroll Zooms" true  + Control up  :     zooming
-  // "Scroll Zooms" true  + Control down: not zooming
-  bool zooming = (olive::CurrentConfig.scroll_zooms != ctrl);
+  // Ctrl+wheel always zooms; plain wheel zooms only when "Scroll Zooms" is on.
+  bool zooming = ctrl || olive::CurrentConfig.scroll_zooms;
 
   // Allow shift for axis swap, but don't swap on zoom... Unless
   // we need to override Qt's axis swap via Alt
@@ -603,18 +1011,13 @@ void TimelineWidget::wheelEvent(QWheelEvent *event) {
     // Don't do anything if not scrolling vertically.
 
     if (delta_v != 0) {
-
-      // delta_v == 120 for one click of a mousewheel. Less or more for a
-      // touchpad gesture. Calculate speed to compensate.
-      // 120 = ratio of 4/3 (1.33), -120 = ratio of 3/4 (.75)
-
-      double zoom_ratio = 1.0 + (abs(delta_v) * 0.33 / 120);
-
+      const double sensitivity = olive::ui::ZoomWheelSensitivity();
+      const double exponent = double(qAbs(delta_v)) / 120.0 * sensitivity;
+      double zoom_ratio = qPow(1.33, exponent);
       if (delta_v < 0) {
         zoom_ratio = 1.0 / zoom_ratio;
       }
-
-      panel_timeline->multiply_zoom(zoom_ratio);
+      panel_timeline->zoom_by(zoom_ratio, event->pos().x());
     }
 
   } else {
@@ -624,17 +1027,21 @@ void TimelineWidget::wheelEvent(QWheelEvent *event) {
 
     QScrollBar* bar_v = scrollBar;
     QScrollBar* bar_h = panel_timeline->horizontalScrollBar;
+    const double sensitivity = olive::ui::ScrollWheelSensitivity();
 
     // Match the wheel events to the size of a step as per
     // https://doc.qt.io/qt-5/qwheelevent.html#angleDelta
 
-    int step_h = bar_h->singleStep() * delta_h / -120;
-    int step_v = bar_v->singleStep() * delta_v / -120;
+    const int step_h = qRound(double(bar_h->singleStep()) * double(delta_h) / -120.0 * sensitivity);
+    const int step_v = qRound(double(bar_v->singleStep()) * double(delta_v) / -120.0 * sensitivity);
 
-    // Apply to appropriate scrollbars
-
-    bar_h->setValue(bar_h->value() + step_h);
-    bar_v->setValue(bar_v->value() + step_v);
+    panel_timeline->scroll_horizontal_by(step_h);
+    if (scroll_motion_ == nullptr && bar_v != nullptr) {
+      scroll_motion_ = new olive::ui::SmoothScroll(bar_v, this);
+    }
+    if (scroll_motion_ != nullptr) {
+      scroll_motion_->ScrollBy(step_v);
+    }
   }
 }
 
@@ -1079,6 +1486,19 @@ void TimelineWidget::mousePressEvent(QMouseEvent *event) {
         }
       }
         break;
+      case TIMELINE_TOOL_SELECT:
+      {
+        long seq_end = qMax(0L, olive::ActiveSequence->getEndFrame());
+        long frame = qBound(0L, panel_timeline->drag_frame_start, seq_end);
+        panel_timeline->snap_to_timeline(&frame, true, true, false);
+        frame = qBound(0L, frame, seq_end);
+
+        panel_timeline->range_select_start = frame;
+        panel_timeline->range_select_end = frame;
+        panel_timeline->range_selecting = true;
+        panel_timeline->repaint_timeline();
+        break;
+      }
       case TIMELINE_TOOL_HAND:
 
         // initiate moving with the hand tool
@@ -1768,6 +2188,22 @@ void TimelineWidget::mouseReleaseEvent(QMouseEvent *event) {
           }
           push_undo = true;
         }
+      } else if (panel_timeline->range_selecting) {
+        long seq_end = qMax(0L, olive::ActiveSequence->getEndFrame());
+        long start = qBound(0L, panel_timeline->range_select_start, seq_end);
+        long end = qBound(0L, panel_timeline->getTimelineFrameFromScreenPoint(event->pos().x()), seq_end);
+        panel_timeline->snap_to_timeline(&end, true, true, false);
+        end = qBound(0L, end, seq_end);
+
+        long range_in = qMin(start, end);
+        long range_out = qMax(start, end);
+        if (range_out > range_in) {
+          ca->append(new SetTimelineInOutCommand(olive::ActiveSequence.get(), true, range_in, range_out));
+          push_undo = true;
+        } else if (olive::ActiveSequence->using_workarea) {
+          ca->append(new SetTimelineInOutCommand(olive::ActiveSequence.get(), false, 0, 0));
+          push_undo = true;
+        }
       } else if (panel_timeline->selecting || panel_timeline->rect_select_proc) {
       } else if (panel_timeline->transition_tool_proc) {
         const Ghost& g = panel_timeline->ghosts.at(0);
@@ -1850,6 +2286,7 @@ void TimelineWidget::mouseReleaseEvent(QMouseEvent *event) {
       panel_timeline->snapped = false;
       panel_timeline->rect_select_init = false;
       panel_timeline->rect_select_proc = false;
+      panel_timeline->range_selecting = false;
       panel_timeline->transition_tool_init = false;
       panel_timeline->transition_tool_proc = false;
       pre_clips.clear();
@@ -2359,7 +2796,16 @@ void TimelineWidget::mouseMoveEvent(QMouseEvent *event) {
                                        true);
     }
 
-    if (panel_timeline->selecting) {
+    if (panel_timeline->range_selecting) {
+      long seq_end = qMax(0L, olive::ActiveSequence->getEndFrame());
+      long frame = qBound(0L, panel_timeline->cursor_frame, seq_end);
+      panel_timeline->snap_to_timeline(&frame, true, true, false);
+      frame = qBound(0L, frame, seq_end);
+
+      panel_timeline->range_select_end = frame;
+      panel_timeline->repaint_timeline();
+
+    } else if (panel_timeline->selecting) {
 
       // get number of selections based on tracks in selection area
       int selection_tool_count = 1 + qMax(panel_timeline->cursor_track, panel_timeline->drag_track_start) - qMin(panel_timeline->cursor_track, panel_timeline->drag_track_start);
@@ -3123,55 +3569,86 @@ void TimelineWidget::leaveEvent(QEvent*) {
 }
 
 void draw_waveform(ClipPtr clip, const FootageStream* ms, long media_length, QPainter *p, const QRect& clip_rect, int waveform_start, int waveform_limit, double zoom) {
+  if (clip == nullptr || ms == nullptr || p == nullptr || media_length <= 0 || zoom <= 0.0) {
+    return;
+  }
+  const int channels = ms->audio_channels;
+  if (channels <= 0) {
+    return;
+  }
+
   // audio channels multiplied by the number of bytes in a 16-bit audio sample
-  int divider = ms->audio_channels*2;
+  const int divider = channels * 2;
+  const int preview_size = ms->audio_preview.size();
+  if (preview_size < divider) {
+    return;
+  }
+  const int pair_count = preview_size / divider;
+  const int channel_height = clip_rect.height() / channels;
+  if (pair_count <= 0 || channel_height <= 0) {
+    return;
+  }
 
-  int channel_height = clip_rect.height()/ms->audio_channels;
+  const int sample_start = qBound(0, waveform_start, clip_rect.width());
+  const int sample_limit = qBound(sample_start, waveform_limit, clip_rect.width());
+  if (sample_limit <= sample_start) {
+    return;
+  }
 
-  int last_waveform_index = -1;
+  QVector<QLine> lines;
+  lines.reserve((sample_limit - sample_start) * channels);
 
-  for (int i=waveform_start;i<waveform_limit;i++) {
-    int waveform_index = qFloor((((clip->clip_in() + (double(i)/zoom))/media_length) * ms->audio_preview.size())/divider)*divider;
+  const int half_height = channel_height / 2;
+  const double sample_scale = double(half_height) / 128.0;
+  const double media_scale = double(pair_count) / double(media_length);
+  const long clip_in = clip->clip_in();
+  const bool reversed = clip->reversed();
+  const bool rectified = olive::CurrentConfig.rectified_waveforms;
+  int last_pair = -1;
 
-    if (clip->reversed()) {
-      waveform_index = ms->audio_preview.size() - waveform_index - (ms->audio_channels * 2);
+  for (int i = sample_start; i < sample_limit; i++) {
+    int pair = qFloor((clip_in + (double(i) / zoom)) * media_scale);
+    pair = qBound(0, pair, pair_count - 1);
+    if (reversed) {
+      pair = pair_count - 1 - pair;
+    }
+    if (last_pair < 0) {
+      last_pair = pair;
     }
 
-    if (last_waveform_index < 0) last_waveform_index = waveform_index;
+    const int range_min = qMin(last_pair, pair);
+    const int range_max = qMax(last_pair, pair);
+    for (int j = 0; j < channels; j++) {
+      const int channel_offset = j * 2;
+      const int start_index = range_min * divider + channel_offset;
+      const int end_index = range_max * divider + channel_offset;
+      int low = qRound(double(ms->audio_preview.at(start_index)) * sample_scale);
+      int high = qRound(double(ms->audio_preview.at(start_index + 1)) * sample_scale);
 
-    for (int j=0;j<ms->audio_channels;j++) {
-      int mid = (olive::CurrentConfig.rectified_waveforms) ? clip_rect.top()+channel_height*(j+1) : clip_rect.top()+channel_height*j+(channel_height/2);
+      // for waveform drawings, we get the minimum and maximum around zero for this sample range
+      for (int k = start_index + divider; k <= end_index; k += divider) {
+        low = qMin(low, qRound(double(ms->audio_preview.at(k)) * sample_scale));
+        high = qMax(high, qRound(double(ms->audio_preview.at(k + 1)) * sample_scale));
+      }
 
-      int offset_range_start = last_waveform_index+(j*2);
-      int offset_range_end = waveform_index+(j*2);
-      int offset_range_min = qMin(offset_range_start, offset_range_end);
-      int offset_range_max = qMax(offset_range_start, offset_range_end);
-
-      qint8 min = qint8(qRound(double(ms->audio_preview.at(offset_range_min)) / 128.0 * (channel_height/2)));
-      qint8 max = qint8(qRound(double(ms->audio_preview.at(offset_range_min+1)) / 128.0 * (channel_height/2)));
-
-      if ((offset_range_max + 1) < ms->audio_preview.size()) {
-
-        // for waveform drawings, we get the maximum below 0 and maximum above 0 for this waveform range
-        for (int k=offset_range_min+2;k<=offset_range_max;k+=2) {
-          min = qMin(min, qint8(qRound(double(ms->audio_preview.at(k)) / 128.0 * (channel_height/2))));
-          max = qMax(max, qint8(qRound(double(ms->audio_preview.at(k+1)) / 128.0 * (channel_height/2))));
-        }
-
-        // draw waveforms
-        if (olive::CurrentConfig.rectified_waveforms)  {
-
-          // rectified waveforms start from the bottom and draw upwards
-          p->drawLine(clip_rect.left()+i, mid, clip_rect.left()+i, mid - (max - min));
-        } else {
-
-          // non-rectified waveforms start from the center and draw outwards
-          p->drawLine(clip_rect.left()+i, mid+min, clip_rect.left()+i, mid+max);
-
-        }
+      const int mid = rectified
+          ? clip_rect.top() + channel_height * (j + 1)
+          : clip_rect.top() + channel_height * j + half_height;
+      const int x = clip_rect.left() + i;
+      if (rectified) {
+        // rectified waveforms start from the bottom and draw upwards
+        lines.append(QLine(x, mid, x, mid - (high - low)));
+      } else {
+        // non-rectified waveforms start from the center and draw outwards
+        lines.append(QLine(x, mid + low, x, mid + high));
       }
     }
-    last_waveform_index = waveform_index;
+    last_pair = pair;
+  }
+
+  // one batched call is much faster than one drawLine() per pixel on every repaint
+  if (!lines.isEmpty()) {
+    p->drawLines(lines);
   }
 }
 
@@ -3225,304 +3702,543 @@ void draw_transition(QPainter& p, ClipPtr c, const QRect& clip_rect, QRect& text
 
 }
 
-void TimelineWidget::paintEvent(QPaintEvent*) {
-  // Draw clips
-  if (olive::ActiveSequence != nullptr) {
-    QPainter p(this);
+quint64 TimelineWidget::compute_base_signature() const {
+  quint64 h = 1469598103934665603ULL;
+  auto mix = [&h](quint64 v) {
+    h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+  };
+  auto mix_double = [&mix](double d) {
+    quint64 bits = 0;
+    std::memcpy(&bits, &d, sizeof(bits));
+    mix(bits);
+  };
+  auto mix_pointer = [&mix](const void* ptr) {
+    mix(static_cast<quint64>(reinterpret_cast<quintptr>(ptr)));
+  };
+  auto mix_string = [&mix](const QString& s) {
+    mix(static_cast<quint64>(qHash(s)));
+  };
 
-    // get widget width and height
-    int video_track_limit = 0;
-    int audio_track_limit = 0;
-    for (int i=0;i<olive::ActiveSequence->clips.size();i++) {
-      ClipPtr clip = olive::ActiveSequence->clips.at(i);
-      if (clip != nullptr) {
-        video_track_limit = qMin(video_track_limit, clip->track());
-        audio_track_limit = qMax(audio_track_limit, clip->track());
+  mix(static_cast<quint64>(width()));
+  mix(static_cast<quint64>(height()));
+  mix(bottom_align ? 1 : 0);
+  mix(static_cast<quint64>(static_cast<qint64>(scroll) + 0x80000000LL));
+  mix_double(panel_timeline->zoom);
+  mix(static_cast<quint64>(static_cast<qint64>(panel_timeline->getTimelineScreenPointFromFrame(0)) + 0x80000000LL));
+  mix(static_cast<quint64>(static_cast<qint64>(panel_timeline->getTimelineFrameFromScreenPoint(0)) + 0x80000000LL));
+  mix(static_cast<quint64>(olive::CurrentConfig.show_track_lines));
+  mix(static_cast<quint64>(olive::CurrentConfig.rectified_waveforms));
+  mix(static_cast<quint64>(olive::CurrentConfig.style));
+  if (panel_timeline->tool == TIMELINE_TOOL_TRANSITION) {
+    mix(1);
+    mix(static_cast<quint64>(static_cast<qint64>(panel_timeline->transition_tool_open_clip) + 1));
+    mix(static_cast<quint64>(static_cast<qint64>(panel_timeline->transition_tool_close_clip) + 1));
+  } else {
+    mix(0);
+  }
+
+  if (olive::ActiveSequence == nullptr) {
+    return h;
+  }
+
+  Sequence* seq = olive::ActiveSequence.get();
+  mix_pointer(seq);
+  mix(static_cast<quint64>(seq->clips.size()));
+
+  int min_track = 0, max_track = 0;
+  seq->getTrackLimits(&min_track, &max_track);
+  mix(static_cast<quint64>(min_track + 0x80000000LL));
+  mix(static_cast<quint64>(max_track + 0x80000000LL));
+  for (int t = min_track; t <= max_track; t++) {
+    mix(static_cast<quint64>(panel_timeline->GetTrackHeight(t)));
+  }
+
+  for (int i = 0; i < seq->clips.size(); i++) {
+    Clip* clip = seq->clips.at(i).get();
+    mix_pointer(clip);
+    if (clip == nullptr) {
+      continue;
+    }
+
+    mix(static_cast<quint64>(clip->track() + 0x80000000LL));
+    mix(static_cast<quint64>(clip->timeline_in()));
+    mix(static_cast<quint64>(clip->timeline_out()));
+    mix(static_cast<quint64>(clip->clip_in()));
+    mix(static_cast<quint64>(clip->length()));
+    mix(clip->enabled() ? 1 : 0);
+    mix(clip->reversed() ? 1 : 0);
+    mix(static_cast<quint64>(clip->color().rgba()));
+    mix_double(clip->speed().value);
+    mix_string(clip->name());
+    mix(static_cast<quint64>(clip->linked.size()));
+
+    Media* media = clip->media();
+    mix_pointer(media);
+    if (media != nullptr) {
+      mix(static_cast<quint64>(media->get_type()));
+      mix(static_cast<quint64>(clip->media_stream_index()));
+      if (media->get_type() == MEDIA_TYPE_FOOTAGE) {
+        FootageStream* ms = clip->media_stream();
+        mix_pointer(ms);
+        if (ms != nullptr) {
+          mix(ms->preview_done ? 1 : 0);
+          mix(static_cast<quint64>(ms->video_preview.cacheKey()));
+          mix(static_cast<quint64>(ms->audio_preview.size()));
+          mix_pointer(ms->audio_preview.constData());
+          mix(static_cast<quint64>(ms->audio_channels));
+        }
       }
     }
 
-    // start by adding a track height worth of padding
-    int panel_height = olive::timeline::kTrackDefaultHeight;
+    QVector<Marker>& markers = clip->get_markers();
+    mix(static_cast<quint64>(markers.size()));
+    for (int j = 0; j < markers.size(); j++) {
+      mix(static_cast<quint64>(markers.at(j).frame));
+    }
 
-    // loop through tracks for maximum panel height
+    Clip* parent = clip->parent();
+    mix_pointer(parent);
+    if (parent != nullptr) {
+      mix_string(parent->name());
+    }
+
+    mix(static_cast<quint64>(clip->effects.size()));
+    for (int j = 0; j < clip->effects.size(); j++) {
+      const EffectPtr& effect = clip->effects.at(j);
+      mix_pointer(effect.get());
+      if (effect != nullptr && effect->meta != nullptr) {
+        mix(static_cast<quint64>(effect->meta->internal));
+        mix(static_cast<quint64>(effect->meta->type));
+      }
+    }
+
+    if (clip->opening_transition != nullptr) {
+      mix_pointer(clip->opening_transition.get());
+      mix(static_cast<quint64>(clip->opening_transition->get_true_length()));
+      if (clip->opening_transition->meta != nullptr) {
+        mix_string(clip->opening_transition->meta->name);
+      }
+    }
+    if (clip->closing_transition != nullptr) {
+      mix_pointer(clip->closing_transition.get());
+      mix(static_cast<quint64>(clip->closing_transition->get_true_length()));
+      if (clip->closing_transition->meta != nullptr) {
+        mix_string(clip->closing_transition->meta->name);
+      }
+    }
+  }
+
+  return h;
+}
+
+void TimelineWidget::draw_base_layer(QPainter& p) {
+  const olive::styling::Theme theme = olive::styling::CurrentTheme();
+  p.fillRect(rect(), theme.field);
+
+  if (olive::ActiveSequence == nullptr) {
+    return;
+  }
+
+  int video_track_limit = 0;
+  int audio_track_limit = 0;
+  for (int i = 0; i < olive::ActiveSequence->clips.size(); i++) {
+    ClipPtr clip = olive::ActiveSequence->clips.at(i);
+    if (clip != nullptr) {
+      video_track_limit = qMin(video_track_limit, clip->track());
+      audio_track_limit = qMax(audio_track_limit, clip->track());
+    }
+  }
+
+  // alternate track bands give the layer list a clearer row rhythm
+  const QColor band_color = theme.dark ? QColor(255, 255, 255, 8) : QColor(0, 0, 0, 6);
+  const int band_start = bottom_align ? video_track_limit : 0;
+  const int band_end = bottom_align ? -1 : audio_track_limit;
+  for (int i = band_start; i <= band_end; i++) {
+    if (!is_track_visible(i) || qAbs(i) % 2 != 1) {
+      continue;
+    }
+    int band_y = getScreenPointFromTrack(i);
+    p.fillRect(0, band_y, width(), panel_timeline->GetTrackHeight(i), band_color);
+  }
+
+  // draw track separators under the clips so rounded cards sit cleanly on top
+  if (olive::CurrentConfig.show_track_lines) {
+    p.setPen(theme.dark ? QColor(0, 0, 0, 92) : QColor(0, 0, 0, 38));
     if (bottom_align) {
-      for (int i=-1;i>=video_track_limit;i--) {
-        panel_height += panel_timeline->GetTrackHeight(i);
+      int last_track = (video_track_limit == 0) ? -1 : video_track_limit;
+      for (int i = last_track; i < 0; i++) {
+        int line_y = getScreenPointFromTrack(i) - 1;
+        p.drawLine(0, line_y, width(), line_y);
       }
     } else {
-      for (int i=0;i<=audio_track_limit;i++) {
-        panel_height += panel_timeline->GetTrackHeight(i);
+      for (int i = 0; i <= audio_track_limit; i++) {
+        int line_y = getScreenPointFromTrack(i) + panel_timeline->GetTrackHeight(i);
+        p.drawLine(0, line_y, width(), line_y);
       }
     }
-    if (bottom_align) {
-      scrollBar->setMinimum(qMin(0, - panel_height + height()));
-    } else {
-      scrollBar->setMaximum(qMax(0, panel_height - height()));
+  }
+
+  const QFontMetrics fm(p.font());
+  const int font_height = fm.height();
+
+  for (int i = 0; i < olive::ActiveSequence->clips.size(); i++) {
+    ClipPtr clip = olive::ActiveSequence->clips.at(i);
+    if (clip == nullptr || !is_track_visible(clip->track())) {
+      continue;
     }
 
-    for (int i=0;i<olive::ActiveSequence->clips.size();i++) {
-      ClipPtr clip = olive::ActiveSequence->clips.at(i);
-      if (clip != nullptr && is_track_visible(clip->track())) {
-        QRect clip_rect(panel_timeline->getTimelineScreenPointFromFrame(clip->timeline_in()), getScreenPointFromTrack(clip->track()), getScreenPointFromFrame(panel_timeline->zoom, clip->length()), panel_timeline->GetTrackHeight(clip->track()));
-        QRect text_rect(clip_rect.left() + olive::timeline::kClipTextPadding, clip_rect.top() + olive::timeline::kClipTextPadding, clip_rect.width() - olive::timeline::kClipTextPadding - 1, clip_rect.height() - olive::timeline::kClipTextPadding - 1);
-        if (clip_rect.left() < width() && clip_rect.right() >= 0 && clip_rect.top() < height() && clip_rect.bottom() >= 0) {
-          QRect actual_clip_rect = clip_rect;
-          if (actual_clip_rect.x() < 0) actual_clip_rect.setX(0);
-          if (actual_clip_rect.right() > width()) actual_clip_rect.setRight(width());
-          if (actual_clip_rect.y() < 0) actual_clip_rect.setY(0);
-          if (actual_clip_rect.bottom() > height()) actual_clip_rect.setBottom(height());
-          p.fillRect(actual_clip_rect, (clip->enabled()) ? clip->color() : QColor(96, 96, 96));
+    const int track_height = panel_timeline->GetTrackHeight(clip->track());
+    QRect clip_rect(panel_timeline->getTimelineScreenPointFromFrame(clip->timeline_in()),
+                    getScreenPointFromTrack(clip->track()),
+                    getScreenPointFromFrame(panel_timeline->zoom, clip->length()),
+                    track_height);
+    if (clip_rect.left() >= width() || clip_rect.right() < 0
+        || clip_rect.top() >= height() || clip_rect.bottom() < 0) {
+      continue;
+    }
 
-          int thumb_x = clip_rect.x() + 1;
+    QRect text_rect(clip_rect.left() + olive::timeline::kClipTextPadding,
+                    clip_rect.top() + olive::timeline::kClipTextPadding,
+                    clip_rect.width() - olive::timeline::kClipTextPadding - 1,
+                    clip_rect.height() - olive::timeline::kClipTextPadding - 1);
+    QRect actual_clip_rect = clip_rect;
+    if (actual_clip_rect.left() < 0) actual_clip_rect.setLeft(0);
+    if (actual_clip_rect.right() >= width()) actual_clip_rect.setRight(width() - 1);
+    if (actual_clip_rect.top() < 0) actual_clip_rect.setTop(0);
+    if (actual_clip_rect.bottom() >= height()) actual_clip_rect.setBottom(height() - 1);
 
-          if (clip->media() != nullptr && clip->media()->get_type() == MEDIA_TYPE_FOOTAGE) {
-            bool draw_checkerboard = false;
-            QRect checkerboard_rect(clip_rect);
-            FootageStream* ms = clip->media_stream();
-            if (ms == nullptr) {
-              draw_checkerboard = true;
-            } else if (ms->preview_done) {
-              // draw top and tail triangles
-              int triangle_size = olive::timeline::kTrackMinHeight >> 2;
-              if (!ms->infinite_length && clip_rect.width() > triangle_size) {
-                p.setPen(Qt::NoPen);
-                p.setBrush(QColor(80, 80, 80));
-                if (clip->clip_in() == 0
-                    && clip_rect.x() + triangle_size > 0
-                    && clip_rect.y() + triangle_size > 0
-                    && clip_rect.x() < width()
-                    && clip_rect.y() < height()) {
-                  const QPoint points[3] = {
-                    QPoint(clip_rect.x(), clip_rect.y()),
-                    QPoint(clip_rect.x() + triangle_size, clip_rect.y()),
-                    QPoint(clip_rect.x(), clip_rect.y() + triangle_size)
-                  };
-                  p.drawPolygon(points, 3);
-                  text_rect.setLeft(text_rect.left() + (triangle_size >> 2));
-                }
-                if (clip->timeline_out() - clip->timeline_in() + clip->clip_in() == clip->media_length()
-                    && clip_rect.right() - triangle_size < width()
-                    && clip_rect.y() + triangle_size > 0
-                    && clip_rect.right() > 0
-                    && clip_rect.y() < height()) {
-                  const QPoint points[3] = {
-                    QPoint(clip_rect.right(), clip_rect.y()),
-                    QPoint(clip_rect.right() - triangle_size, clip_rect.y()),
-                    QPoint(clip_rect.right(), clip_rect.y() + triangle_size)
-                  };
-                  p.drawPolygon(points, 3);
-                  text_rect.setRight(text_rect.right() - (triangle_size >> 2));
-                }
-              }
+    const bool enabled = clip->enabled();
+    const QColor base_color = clip_display_color(clip.get());
+    const QColor text_color = clip_text_color(base_color, enabled);
+    const qreal radius = qMin(qreal(6.0), qMin(qreal(6.0), qMin(clip_rect.height() * 0.18, clip_rect.width() * 0.5)));
+    const QRectF card_rect = QRectF(clip_rect).adjusted(0.5, 0.5, -0.5, -0.5);
+    QPainterPath card_path;
+    card_path.addRoundedRect(card_rect, radius, radius);
 
-              p.setBrush(Qt::NoBrush);
+    p.save();
+    p.setClipPath(card_path);
+    draw_clip_card_background(p, card_rect, base_color, enabled, radius);
 
-              // draw thumbnail/waveform
-              long media_length = clip->media_length();
+    int thumb_x = clip_rect.x() + 1;
 
-              if (clip->track() < 0) {
-                // draw thumbnail
-                int thumb_y = p.fontMetrics().height()+olive::timeline::kClipTextPadding+olive::timeline::kClipTextPadding;
-                if (thumb_x < width() && thumb_y < height()) {
-                  int space_for_thumb = clip_rect.width()-1;
-                  if (clip->opening_transition != nullptr) {
-                    int ot_width = getScreenPointFromFrame(panel_timeline->zoom, clip->opening_transition->get_true_length());
-                    thumb_x += ot_width;
-                    space_for_thumb -= ot_width;
-                  }
-                  if (clip->closing_transition != nullptr) {
-                    space_for_thumb -= getScreenPointFromFrame(panel_timeline->zoom, clip->closing_transition->get_true_length());
-                  }
-                  int thumb_height = clip_rect.height()-thumb_y;
-                  int thumb_width = qRound(thumb_height*(double(ms->video_preview.width())/double(ms->video_preview.height())));
-                  if (thumb_x + thumb_width >= 0
-                      && thumb_height > thumb_y
-                      && thumb_y + thumb_height >= 0
-                      && space_for_thumb > MAX_TEXT_WIDTH) {
-                    int thumb_clip_width = qMin(thumb_width, space_for_thumb);
-                    p.drawImage(QRect(thumb_x,
-                                      clip_rect.y()+thumb_y,
-                                      thumb_clip_width,
-                                      thumb_height),
-                                ms->video_preview,
-                                QRect(0,
-                                      0,
-                                      qRound(thumb_clip_width*(double(ms->video_preview.width())/double(thumb_width))),
-                                      ms->video_preview.height()
-                                      )
-                                );
-                  }
-                }
-                if (clip->timeline_out() - clip->timeline_in() + clip->clip_in() > clip->media_length()) {
-                  draw_checkerboard = true;
-                  checkerboard_rect.setLeft(panel_timeline->getTimelineScreenPointFromFrame(clip->media_length() + clip->timeline_in() - clip->clip_in()));
-                }
-              } else if (clip_rect.height() > olive::timeline::kTrackMinHeight) {
-                // draw waveform
-                p.setPen(QColor(80, 80, 80));
+    if (clip->media() != nullptr && clip->media()->get_type() == MEDIA_TYPE_FOOTAGE) {
+      bool draw_checkerboard = false;
+      QRect checkerboard_rect(clip_rect);
+      FootageStream* ms = clip->media_stream();
+      if (ms == nullptr) {
+        draw_checkerboard = true;
+      } else if (ms->preview_done) {
+        // draw top and tail triangles
+        int triangle_size = olive::timeline::kTrackMinHeight >> 2;
+        if (!ms->infinite_length && clip_rect.width() > triangle_size) {
+          p.save();
+          p.setRenderHint(QPainter::Antialiasing, true);
+          p.setPen(Qt::NoPen);
+          p.setBrush(QColor(0, 0, 0, 80));
+          if (clip->clip_in() == 0
+              && clip_rect.x() + triangle_size > 0
+              && clip_rect.y() + triangle_size > 0
+              && clip_rect.x() < width()
+              && clip_rect.y() < height()) {
+            const QPointF points[3] = {
+              QPointF(clip_rect.x(), clip_rect.y()),
+              QPointF(clip_rect.x() + triangle_size, clip_rect.y()),
+              QPointF(clip_rect.x(), clip_rect.y() + triangle_size)
+            };
+            p.drawPolygon(points, 3);
+            text_rect.setLeft(text_rect.left() + (triangle_size >> 2));
+          }
+          if (clip->timeline_out() - clip->timeline_in() + clip->clip_in() == clip->media_length()
+              && clip_rect.right() - triangle_size < width()
+              && clip_rect.y() + triangle_size > 0
+              && clip_rect.right() > 0
+              && clip_rect.y() < height()) {
+            const QPointF points[3] = {
+              QPointF(clip_rect.right(), clip_rect.y()),
+              QPointF(clip_rect.right() - triangle_size, clip_rect.y()),
+              QPointF(clip_rect.right(), clip_rect.y() + triangle_size)
+            };
+            p.drawPolygon(points, 3);
+            text_rect.setRight(text_rect.right() - (triangle_size >> 2));
+          }
+          p.restore();
+        }
 
-                int waveform_start = -qMin(clip_rect.x(), 0);
-                int waveform_limit = qMin(clip_rect.width(), getScreenPointFromFrame(panel_timeline->zoom, media_length - clip->clip_in()));
+        p.setBrush(Qt::NoBrush);
 
-                if ((clip_rect.x() + waveform_limit) > width()) {
-                  waveform_limit -= (clip_rect.x() + waveform_limit - width());
-                } else if (waveform_limit < clip_rect.width()) {
-                  draw_checkerboard = true;
-                  if (waveform_limit > 0) checkerboard_rect.setLeft(checkerboard_rect.left() + waveform_limit);
-                }
+        // draw thumbnail/waveform
+        long media_length = clip->media_length();
 
-                draw_waveform(clip, ms, media_length, &p, clip_rect, waveform_start, waveform_limit, panel_timeline->zoom);
-              }
+        if (clip->track() < 0) {
+          // draw thumbnail
+          int thumb_y = font_height + olive::timeline::kClipTextPadding + olive::timeline::kClipTextPadding;
+          if (thumb_x < width() && thumb_y < height() && ms->video_preview.width() > 0 && ms->video_preview.height() > 0) {
+            int space_for_thumb = clip_rect.width() - 1;
+            if (clip->opening_transition != nullptr) {
+              int ot_width = getScreenPointFromFrame(panel_timeline->zoom, clip->opening_transition->get_true_length());
+              thumb_x += ot_width;
+              space_for_thumb -= ot_width;
             }
-            if (draw_checkerboard) {
-              checkerboard_rect.setLeft(qMax(checkerboard_rect.left(), 0));
-              checkerboard_rect.setRight(qMin(checkerboard_rect.right(), width()));
-              checkerboard_rect.setTop(qMax(checkerboard_rect.top(), 0));
-              checkerboard_rect.setBottom(qMin(checkerboard_rect.bottom(), height()));
-
-              if (checkerboard_rect.left() < width()
-                  && checkerboard_rect.right() >= 0
-                  && checkerboard_rect.top() < height()
-                  && checkerboard_rect.bottom() >= 0) {
-                // draw "error lines" if media stream is missing
-                p.setPen(QPen(QColor(64, 64, 64), 2));
-                int limit = checkerboard_rect.width();
-                int clip_height = checkerboard_rect.height();
-                for (int j=-clip_height;j<limit;j+=15) {
-                  int lines_start_x = checkerboard_rect.left()+j;
-                  int lines_start_y = checkerboard_rect.bottom();
-                  int lines_end_x = lines_start_x + clip_height;
-                  int lines_end_y = checkerboard_rect.top();
-                  if (lines_start_x < checkerboard_rect.left()) {
-                    lines_start_y -= (checkerboard_rect.left() - lines_start_x);
-                    lines_start_x = checkerboard_rect.left();
-                  }
-                  if (lines_end_x > checkerboard_rect.right()) {
-                    lines_end_y -= (checkerboard_rect.right() - lines_end_x);
-                    lines_end_x = checkerboard_rect.right();
-                  }
-                  p.drawLine(lines_start_x, lines_start_y, lines_end_x, lines_end_y);
-                }
-              }
+            if (clip->closing_transition != nullptr) {
+              space_for_thumb -= getScreenPointFromFrame(panel_timeline->zoom, clip->closing_transition->get_true_length());
+            }
+            int thumb_height = clip_rect.height() - thumb_y;
+            int thumb_width = qRound(thumb_height * (double(ms->video_preview.width()) / double(ms->video_preview.height())));
+            if (thumb_x + thumb_width >= 0
+                && thumb_height > 0
+                && thumb_y + thumb_height >= 0
+                && space_for_thumb > MAX_TEXT_WIDTH) {
+              int thumb_clip_width = qMin(thumb_width, space_for_thumb);
+              p.drawImage(QRect(thumb_x,
+                                clip_rect.y() + thumb_y,
+                                thumb_clip_width,
+                                thumb_height),
+                          ms->video_preview,
+                          QRect(0,
+                                0,
+                                qRound(thumb_clip_width * (double(ms->video_preview.width()) / double(thumb_width))),
+                                ms->video_preview.height()));
             }
           }
-
-          // draw clip markers
-          for (int j=0;j<clip->get_markers().size();j++) {
-            const Marker& m = clip->get_markers().at(j);
-
-            // convert marker time (in clip time) to sequence time
-            long marker_time = m.frame + clip->timeline_in() - clip->clip_in();
-            int marker_x = panel_timeline->getTimelineScreenPointFromFrame(marker_time);
-            if (marker_x > clip_rect.x() && marker_x < clip_rect.right()) {
-              draw_marker(p, marker_x, clip_rect.bottom()-p.fontMetrics().height(), clip_rect.bottom(), false);
-            }
+          if (clip->timeline_out() - clip->timeline_in() + clip->clip_in() > clip->media_length()) {
+            draw_checkerboard = true;
+            checkerboard_rect.setLeft(panel_timeline->getTimelineScreenPointFromFrame(clip->media_length() + clip->timeline_in() - clip->clip_in()));
           }
-          p.setBrush(Qt::NoBrush);
+        } else if (clip_rect.height() > olive::timeline::kTrackMinHeight) {
+          // draw waveform in a contrasting color so it stays readable on any clip color
+          QColor waveform_color = text_color;
+          waveform_color.setAlpha(enabled ? 170 : 110);
+          p.setPen(waveform_color);
+          p.setRenderHint(QPainter::Antialiasing, false);
 
-          // draw clip transitions
-          draw_transition(p, clip, clip_rect, text_rect, kTransitionOpening);
-          draw_transition(p, clip, clip_rect, text_rect, kTransitionClosing);
+          int waveform_start = -qMin(clip_rect.x(), 0);
+          int waveform_limit = qMin(clip_rect.width(), getScreenPointFromFrame(panel_timeline->zoom, media_length - clip->clip_in()));
 
-          // top left bevel
-          p.setPen(Qt::white);
-          if (clip_rect.x() >= 0 && clip_rect.x() < width()) p.drawLine(clip_rect.bottomLeft(), clip_rect.topLeft());
-          if (clip_rect.y() >= 0 && clip_rect.y() < height()) p.drawLine(QPoint(qMax(0, clip_rect.left()), clip_rect.top()), QPoint(qMin(width(), clip_rect.right()), clip_rect.top()));
-
-          // draw text
-          if (text_rect.width() > MAX_TEXT_WIDTH && text_rect.right() > 0 && text_rect.left() < width()) {
-            if (!clip->enabled()) {
-              p.setPen(Qt::gray);
-            } else if (clip->color().lightness() > 160) {
-              // set to black if color is bright
-              p.setPen(Qt::black);
-            }
-            if (clip->linked.size() > 0) {
-              int underline_y = olive::timeline::kClipTextPadding + p.fontMetrics().height() + clip_rect.top();
-                int underline_width = qMin(text_rect.width() - 1, p.fontMetrics().width(clip->name()));
-              p.drawLine(text_rect.x(), underline_y, text_rect.x() + underline_width, underline_y);
-            }
-            QString name = clip->name();
-            if (clip->speed().value != 1.0 || clip->reversed()) {
-              name += " (";
-              if (clip->reversed()) name += "-";
-              name += QString::number(clip->speed().value*100) + "%)";
-            }
-            p.drawText(text_rect, 0, name, &text_rect);
+          if ((clip_rect.x() + waveform_limit) > width()) {
+            waveform_limit -= (clip_rect.x() + waveform_limit - width());
+          } else if (waveform_limit < clip_rect.width()) {
+            draw_checkerboard = true;
+            if (waveform_limit > 0) checkerboard_rect.setLeft(checkerboard_rect.left() + waveform_limit);
           }
 
-          // parenting indicator: a small badge in the bottom-right corner names the parent, so a rig
-          // is readable straight from the timeline instead of only in the tooltip
-          if (clip->parent() != nullptr && actual_clip_rect.width() > MAX_TEXT_WIDTH) {
-            const int badge_height = p.fontMetrics().height() + 2;
-            const int badge_y = actual_clip_rect.bottom() - badge_height;
+          draw_waveform(clip, ms, media_length, &p, clip_rect, waveform_start, waveform_limit, panel_timeline->zoom);
+        }
+      }
+      if (draw_checkerboard) {
+        checkerboard_rect.setLeft(qMax(checkerboard_rect.left(), 0));
+        checkerboard_rect.setRight(qMin(checkerboard_rect.right(), width()));
+        checkerboard_rect.setTop(qMax(checkerboard_rect.top(), 0));
+        checkerboard_rect.setBottom(qMin(checkerboard_rect.bottom(), height()));
 
-            // short tracks have no room below the clip name, so they keep just the name
-            if (badge_y > actual_clip_rect.top() + p.fontMetrics().height()) {
-              const QString parent_label = tr("Parent: %1").arg(clip->parent()->name());
-              const int badge_width = qMin(actual_clip_rect.width() - 2,
-                                           p.fontMetrics().width(parent_label) + 8);
-
-              if (badge_width > 0) {
-                QRect badge_rect(actual_clip_rect.right() - badge_width - 1,
-                                 badge_y,
-                                 badge_width,
-                                 badge_height);
-
-                p.fillRect(badge_rect, QColor(0, 0, 0, 128));
-                p.setPen(QColor(224, 224, 224));
-                p.drawText(badge_rect.adjusted(4, 0, -2, 0),
-                           Qt::AlignLeft | Qt::AlignVCenter,
-                           p.fontMetrics().elidedText(parent_label, Qt::ElideRight, badge_rect.width() - 6));
-              }
+        if (checkerboard_rect.left() < width()
+            && checkerboard_rect.right() >= 0
+            && checkerboard_rect.top() < height()
+            && checkerboard_rect.bottom() >= 0) {
+          // draw "error lines" if media stream is missing
+          p.setPen(QPen(QColor(32, 34, 38, 170), 2));
+          int limit = checkerboard_rect.width();
+          int clip_height = checkerboard_rect.height();
+          for (int j = -clip_height; j < limit; j += 15) {
+            int lines_start_x = checkerboard_rect.left() + j;
+            int lines_start_y = checkerboard_rect.bottom();
+            int lines_end_x = lines_start_x + clip_height;
+            int lines_end_y = checkerboard_rect.top();
+            if (lines_start_x < checkerboard_rect.left()) {
+              lines_start_y -= (checkerboard_rect.left() - lines_start_x);
+              lines_start_x = checkerboard_rect.left();
             }
-          }
-
-          // bottom right gray
-          p.setPen(QColor(0, 0, 0, 128));
-          if (clip_rect.right() >= 0 && clip_rect.right() < width()) p.drawLine(clip_rect.bottomRight(), clip_rect.topRight());
-          if (clip_rect.bottom() >= 0 && clip_rect.bottom() < height()) p.drawLine(QPoint(qMax(0, clip_rect.left()), clip_rect.bottom()), QPoint(qMin(width(), clip_rect.right()), clip_rect.bottom()));
-
-          // draw transition tool
-          if (panel_timeline->tool == TIMELINE_TOOL_TRANSITION) {
-
-            bool shared_transition = (panel_timeline->transition_tool_open_clip > -1
-                                      && panel_timeline->transition_tool_close_clip > -1);
-
-            QRect transition_tool_rect = clip_rect;
-            bool draw_transition_tool_rect = false;
-
-            if (panel_timeline->transition_tool_open_clip == i) {
-              if (shared_transition) {
-                transition_tool_rect.setWidth(TRANSITION_BETWEEN_RANGE);
-              } else {
-                transition_tool_rect.setWidth(transition_tool_rect.width()>>2);
-              }
-              draw_transition_tool_rect = true;
-            } else if (panel_timeline->transition_tool_close_clip == i) {
-              if (shared_transition) {
-                transition_tool_rect.setLeft(transition_tool_rect.right() - TRANSITION_BETWEEN_RANGE);
-              } else {
-                transition_tool_rect.setLeft(transition_tool_rect.left() + (3*(transition_tool_rect.width()>>2)));
-              }
-              draw_transition_tool_rect = true;
+            if (lines_end_x > checkerboard_rect.right()) {
+              lines_end_y -= (checkerboard_rect.right() - lines_end_x);
+              lines_end_x = checkerboard_rect.right();
             }
-
-            if (draw_transition_tool_rect
-                && transition_tool_rect.left() < width()
-                && transition_tool_rect.right() > 0) {
-              if (transition_tool_rect.left() < 0) {
-                transition_tool_rect.setLeft(0);
-              }
-              if (transition_tool_rect.right() > width()) {
-                transition_tool_rect.setRight(width());
-              }
-              p.fillRect(transition_tool_rect, QColor(0, 0, 0, 128));
-            }
+            p.drawLine(lines_start_x, lines_start_y, lines_end_x, lines_end_y);
           }
         }
       }
     }
+
+    // draw clip markers
+    for (int j = 0; j < clip->get_markers().size(); j++) {
+      const Marker& m = clip->get_markers().at(j);
+
+      // convert marker time (in clip time) to sequence time
+      long marker_time = m.frame + clip->timeline_in() - clip->clip_in();
+      int marker_x = panel_timeline->getTimelineScreenPointFromFrame(marker_time);
+      if (marker_x > clip_rect.x() && marker_x < clip_rect.right()) {
+        draw_marker(p, marker_x, clip_rect.bottom() - font_height, clip_rect.bottom(), false);
+      }
+    }
+    p.setBrush(Qt::NoBrush);
+
+    // draw clip transitions
+    draw_transition(p, clip, clip_rect, text_rect, kTransitionOpening);
+    draw_transition(p, clip, clip_rect, text_rect, kTransitionClosing);
+
+    // small type badges (video, audio, text, 3D, ...) in the top-right corner
+    draw_clip_badges(p, clip.get(), text_rect, actual_clip_rect);
+
+    // draw text
+    if (text_rect.width() > MAX_TEXT_WIDTH && text_rect.right() > 0 && text_rect.left() < width()) {
+      QString name = clip->name();
+      if (clip->speed().value != 1.0 || clip->reversed()) {
+        name += " (";
+        if (clip->reversed()) name += "-";
+        name += QString::number(clip->speed().value * 100) + "%)";
+      }
+
+      const bool light_text = text_color.lightness() > 140;
+      if (light_text) {
+        // a soft shadow keeps the label readable over thumbnails
+        p.setPen(QColor(0, 0, 0, 110));
+        p.drawText(text_rect.translated(1, 1), Qt::AlignLeft | Qt::AlignTop, name);
+      }
+      p.setPen(text_color);
+      if (clip->linked.size() > 0) {
+        int underline_y = olive::timeline::kClipTextPadding + font_height + clip_rect.top();
+        int underline_width = qMin(text_rect.width() - 1, fm.horizontalAdvance(clip->name()));
+        p.drawLine(text_rect.x(), underline_y, text_rect.x() + underline_width, underline_y);
+      }
+      p.drawText(text_rect, Qt::AlignLeft | Qt::AlignTop, name, &text_rect);
+    }
+
+    // parenting indicator: a small badge in the bottom-right corner names the parent, so a rig
+    // is readable straight from the timeline instead of only in the tooltip
+    if (clip->parent() != nullptr && actual_clip_rect.width() > MAX_TEXT_WIDTH) {
+      const int badge_height = font_height + 2;
+      const int badge_y = actual_clip_rect.bottom() - badge_height - 2;
+
+      // short tracks have no room below the clip name, so they keep just the name
+      if (badge_y > actual_clip_rect.top() + font_height) {
+        const QString parent_label = tr("Parent: %1").arg(clip->parent()->name());
+        const int badge_width = qMin(actual_clip_rect.width() - 4,
+                                     fm.horizontalAdvance(parent_label) + 10);
+
+        if (badge_width > 0) {
+          QRect badge_rect(actual_clip_rect.right() - badge_width - 2,
+                           badge_y,
+                           badge_width,
+                           badge_height);
+
+          p.save();
+          p.setRenderHint(QPainter::Antialiasing, true);
+          p.setPen(Qt::NoPen);
+          p.setBrush(QColor(0, 0, 0, 135));
+          p.drawRoundedRect(QRectF(badge_rect), 4.0, 4.0);
+          p.restore();
+          p.setPen(QColor(230, 233, 238));
+          p.drawText(badge_rect.adjusted(5, 0, -4, 0),
+                     Qt::AlignLeft | Qt::AlignVCenter,
+                     fm.elidedText(parent_label, Qt::ElideRight, badge_rect.width() - 9));
+        }
+      }
+    }
+
+    // draw transition tool
+    if (panel_timeline->tool == TIMELINE_TOOL_TRANSITION) {
+      bool shared_transition = (panel_timeline->transition_tool_open_clip > -1
+                                && panel_timeline->transition_tool_close_clip > -1);
+
+      QRect transition_tool_rect = clip_rect;
+      bool draw_transition_tool_rect = false;
+
+      if (panel_timeline->transition_tool_open_clip == i) {
+        if (shared_transition) {
+          transition_tool_rect.setWidth(TRANSITION_BETWEEN_RANGE);
+        } else {
+          transition_tool_rect.setWidth(transition_tool_rect.width() >> 2);
+        }
+        draw_transition_tool_rect = true;
+      } else if (panel_timeline->transition_tool_close_clip == i) {
+        if (shared_transition) {
+          transition_tool_rect.setLeft(transition_tool_rect.right() - TRANSITION_BETWEEN_RANGE);
+        } else {
+          transition_tool_rect.setLeft(transition_tool_rect.left() + (3 * (transition_tool_rect.width() >> 2)));
+        }
+        draw_transition_tool_rect = true;
+      }
+
+      if (draw_transition_tool_rect
+          && transition_tool_rect.left() < width()
+          && transition_tool_rect.right() > 0) {
+        if (transition_tool_rect.left() < 0) {
+          transition_tool_rect.setLeft(0);
+        }
+        if (transition_tool_rect.right() > width()) {
+          transition_tool_rect.setRight(width());
+        }
+        p.fillRect(transition_tool_rect, QColor(0, 0, 0, 128));
+      }
+    }
+
+    p.restore();
+    draw_clip_card_border(p, card_rect, base_color, enabled, radius);
+  }
+}
+
+void TimelineWidget::paintEvent(QPaintEvent*) {
+  if (olive::ActiveSequence == nullptr) {
+    return;
+  }
+
+  QPainter p(this);
+
+  // get track limits for vertical scrollbar sizing
+  int video_track_limit = 0;
+  int audio_track_limit = 0;
+  for (int i=0;i<olive::ActiveSequence->clips.size();i++) {
+    ClipPtr clip = olive::ActiveSequence->clips.at(i);
+    if (clip != nullptr) {
+      video_track_limit = qMin(video_track_limit, clip->track());
+      audio_track_limit = qMax(audio_track_limit, clip->track());
+    }
+  }
+
+  // start by adding a track height worth of padding
+  int panel_height = olive::timeline::kTrackDefaultHeight;
+
+  // loop through tracks for maximum panel height
+  if (bottom_align) {
+    for (int i=-1;i>=video_track_limit;i--) {
+      panel_height += panel_timeline->GetTrackHeight(i);
+    }
+  } else {
+    for (int i=0;i<=audio_track_limit;i++) {
+      panel_height += panel_timeline->GetTrackHeight(i);
+    }
+  }
+  if (bottom_align) {
+    scrollBar->setMinimum(qMin(0, - panel_height + height()));
+  } else {
+    scrollBar->setMaximum(qMax(0, panel_height - height()));
+  }
+
+  // The clip and track layer is cached as a pixmap. Playhead moves and selection
+  // changes only redraw the light overlay below, not thumbnails and waveforms.
+  const quint64 signature = compute_base_signature();
+  if (!base_cache_valid_ || base_signature_ != signature
+      || base_cache_.isNull() || base_cache_.size() != size()) {
+    base_cache_valid_ = false;
+    const qint64 max_cached_pixels = 16000000LL;
+    if (width() > 0 && height() > 0
+        && qint64(width()) * qint64(height()) <= max_cached_pixels) {
+      QPixmap cache(size());
+      if (!cache.isNull()) {
+        QPainter cache_painter(&cache);
+        draw_base_layer(cache_painter);
+        base_cache_ = cache;
+        base_signature_ = signature;
+        base_cache_valid_ = true;
+      }
+    } else {
+      base_cache_ = QPixmap();
+    }
+  }
+
+  if (base_cache_valid_ && !base_cache_.isNull()) {
+    p.drawPixmap(0, 0, base_cache_);
+  } else {
+    draw_base_layer(p);
+  }
 
     // Draw recording clip if recording if valid
     if (panel_sequence_viewer->is_recording_cued() && is_track_visible(panel_sequence_viewer->recording_track)) {
@@ -3565,38 +4281,60 @@ void TimelineWidget::paintEvent(QPaintEvent*) {
       }
     }
 
-    // Draw track lines
-    if (olive::CurrentConfig.show_track_lines) {
-      p.setPen(QColor(0, 0, 0, 96));
-      audio_track_limit++;
-      if (video_track_limit == 0) video_track_limit--;
+    // Draw the selected timeline region (work area)
+    long range_in = -1;
+    long range_out = -1;
+    if (panel_timeline->range_selecting) {
+      range_in = qMin(panel_timeline->range_select_start, panel_timeline->range_select_end);
+      range_out = qMax(panel_timeline->range_select_start, panel_timeline->range_select_end);
+    } else if (olive::ActiveSequence->using_workarea) {
+      range_in = olive::ActiveSequence->workarea_in;
+      range_out = olive::ActiveSequence->workarea_out;
+    }
+    if (range_in >= 0 && range_out > range_in) {
+      int range_left = panel_timeline->getTimelineScreenPointFromFrame(range_in);
+      int range_right = panel_timeline->getTimelineScreenPointFromFrame(range_out);
+      QColor range_fill = olive::styling::CurrentTheme().accent;
+      range_fill.setAlpha(36);
+      p.fillRect(QRect(range_left, 0, range_right - range_left, height()), range_fill);
 
-      if (bottom_align) {
-        // only draw lines for video tracks
-        for (int i=video_track_limit;i<0;i++) {
-          int line_y = getScreenPointFromTrack(i) - 1;
-          p.drawLine(0, line_y, rect().width(), line_y);
-        }
-      } else {
-        // only draw lines for audio tracks
-        for (int i=0;i<audio_track_limit;i++) {
-          int line_y = getScreenPointFromTrack(i) + panel_timeline->GetTrackHeight(i);
-          p.drawLine(0, line_y, rect().width(), line_y);
-        }
-      }
+      QColor range_edge = olive::styling::CurrentTheme().accent;
+      range_edge.setAlpha(200);
+      p.setPen(QPen(range_edge, 2));
+      p.drawLine(range_left, 0, range_left, height());
+      p.drawLine(range_right, 0, range_right, height());
+      p.setPen(Qt::NoPen);
     }
 
-    // Draw selections
+    // Draw selections as a soft accent tint and a crisp rounded outline
+    const olive::styling::Theme selection_theme = olive::styling::CurrentTheme();
+    QColor selection_fill = selection_theme.accent;
+    selection_fill.setAlpha(selection_theme.dark ? 52 : 42);
+    QColor selection_edge = selection_theme.accent.lighter(140);
+    selection_edge.setAlpha(235);
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing, true);
     for (int i=0;i<olive::ActiveSequence->selections.size();i++) {
       const Selection& s = olive::ActiveSequence->selections.at(i);
-      if (is_track_visible(s.track)) {
-        int selection_y = getScreenPointFromTrack(s.track);
-        int selection_x = panel_timeline->getTimelineScreenPointFromFrame(s.in);
-        p.setPen(Qt::NoPen);
-        p.setBrush(Qt::NoBrush);
-        p.fillRect(selection_x, selection_y, panel_timeline->getTimelineScreenPointFromFrame(s.out) - selection_x, panel_timeline->GetTrackHeight(s.track), QColor(0, 0, 0, 64));
+      if (!is_track_visible(s.track)) {
+        continue;
       }
+      const int selection_y = getScreenPointFromTrack(s.track);
+      const int selection_x = panel_timeline->getTimelineScreenPointFromFrame(s.in);
+      const int selection_height = panel_timeline->GetTrackHeight(s.track);
+      const int selection_right = panel_timeline->getTimelineScreenPointFromFrame(s.out);
+      const qreal selection_radius = qMin(qreal(6.0), qMin(selection_height * 0.18, (selection_right - selection_x) * 0.5));
+      const QRectF selection_rect(selection_x + 0.5, selection_y + 0.5,
+                                  qMax(1, selection_right - selection_x) - 1.0,
+                                  qMax(1, selection_height) - 1.0);
+      p.setPen(QPen(selection_edge, 2.0));
+      p.setBrush(selection_fill);
+      p.drawRoundedRect(selection_rect.adjusted(1.0, 1.0, -1.0, -1.0),
+                        qMax(1.0, selection_radius - 1.0), qMax(1.0, selection_radius - 1.0));
     }
+    p.restore();
+    p.setPen(Qt::NoPen);
+    p.setBrush(Qt::NoBrush);
 
     // draw rectangle select
     if (panel_timeline->rect_select_proc) {
@@ -3695,7 +4433,6 @@ void TimelineWidget::paintEvent(QPaintEvent*) {
       p.setPen(Qt::gray);
       p.drawLine(cursor_x, cursor_y, cursor_x, cursor_y + panel_timeline->GetTrackHeight(panel_timeline->cursor_track));
     }
-  }
 }
 
 void TimelineWidget::resizeEvent(QResizeEvent *) {

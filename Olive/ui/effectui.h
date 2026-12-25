@@ -77,6 +77,11 @@ public:
   int GetRowY(int row, QWidget *mapToWidget);
 
   /**
+   * @brief Check if a row is currently shown (its section and effect are open)
+   */
+  bool IsRowVisible(int row);
+
+  /**
    * @brief Update widgets with the current Effect's values.
    *
    * When the Timeline playhead moves, the current values in the Effect might change if its fields are keyframed.

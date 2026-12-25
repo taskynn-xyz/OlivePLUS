@@ -113,7 +113,8 @@ QVector<TextGlyphRun> CollectRuns(QTextDocument& doc) {
 
 QLinearGradient BuildGradient(const QRectF& bounds, double angle, const QColor& start,
                               const QColor& end) {
-  const double radians = qDegreesToRadians(angle);
+  const double safe_angle = qIsFinite(angle) ? angle : 90.0;
+  const double radians = qDegreesToRadians(safe_angle);
   const double dir_x = qCos(radians);
   const double dir_y = qSin(radians);
 
@@ -148,9 +149,10 @@ TextViewStyle::TextViewStyle() :
 {
 }
 
-void olive::text::RenderStyled(QImage& target, QTextDocument& doc, const QPoint& offset,
-                               const QRect& clip, const TextViewStyle& style) {
-  const QVector<TextGlyphRun> runs = CollectRuns(doc);
+namespace {
+
+void DrawStyledRuns(QImage& target, const QVector<TextGlyphRun>& runs, const QPoint& offset,
+                    const QRect& clip, const TextViewStyle& style) {
   if (runs.isEmpty()) {
     return;
   }
@@ -167,16 +169,25 @@ void olive::text::RenderStyled(QImage& target, QTextDocument& doc, const QPoint&
 
   // Shadow first, then the outline, then the fill on top: the stroke is centred on the glyph edge,
   // so filling afterwards hides the inner half and leaves a clean outline of `outline_width`.
-  if (style.shadow && style.shadow_opacity > 0.0) {
-    const double angle = qDegreesToRadians(style.shadow_angle);
-    const QPointF shadow_offset(qCos(angle) * style.shadow_distance,
-                                qSin(angle) * style.shadow_distance);
+  const double shadow_opacity = qIsFinite(style.shadow_opacity)
+      ? qBound(0.0, style.shadow_opacity / 100.0, 1.0) : 0.0;
+  if (style.shadow && shadow_opacity > 0.0) {
+    const double safe_angle = qIsFinite(style.shadow_angle) ? style.shadow_angle : 45.0;
+    const double angle = qDegreesToRadians(safe_angle);
+    const double max_distance = double(qMax(target.width(), target.height()));
+    const double distance = qIsFinite(style.shadow_distance)
+        ? qBound(-max_distance, style.shadow_distance, max_distance) : 0.0;
+    const QPointF shadow_offset(qCos(angle) * distance,
+                                qSin(angle) * distance);
     const QPainterPath shadow_path = combined.translated(shadow_offset);
 
     QColor shadow_color = style.shadow_color;
-    shadow_color.setAlphaF(float(qBound(0.0, style.shadow_opacity / 100.0, 1.0)));
+    shadow_color.setAlphaF(float(shadow_opacity));
 
-    const int softness = qRound(style.shadow_softness);
+    const double max_softness = double(qMax(1, qMax(target.width(), target.height())));
+    const int softness = qIsFinite(style.shadow_softness)
+        ? qBound(0, qRound(qBound(0.0, style.shadow_softness, max_softness)), int(max_softness))
+        : 0;
     if (softness > 0) {
       // The shadow needs its own layer so it can be blurred without touching the text.
       QImage layer(target.size(), QImage::Format_ARGB32_Premultiplied);
@@ -206,9 +217,10 @@ void olive::text::RenderStyled(QImage& target, QTextDocument& doc, const QPoint&
   p.translate(offset);
   p.setClipRect(clip.translated(-offset));
 
-  if (style.outline && style.outline_width > 0.0) {
+  if (style.outline && qIsFinite(style.outline_width) && style.outline_width > 0.0) {
+    const double max_outline = double(qMax(1, qMax(target.width(), target.height()))) * 2.0;
     QPainterPathStroker stroker;
-    stroker.setWidth(style.outline_width * 2.0);
+    stroker.setWidth(qBound(0.0, style.outline_width * 2.0, max_outline));
     stroker.setJoinStyle(Qt::RoundJoin);
     stroker.setCapStyle(Qt::RoundCap);
     p.setPen(Qt::NoPen);
@@ -249,4 +261,30 @@ void olive::text::RenderStyled(QImage& target, QTextDocument& doc, const QPoint&
 
   p.restore();
   p.end();
+}
+
+}
+
+void olive::text::RenderStyled(QImage& target, QTextDocument& doc, const QPoint& offset,
+                               const QRect& clip, const TextViewStyle& style) {
+  DrawStyledRuns(target, CollectRuns(doc), offset, clip, style);
+}
+
+void olive::text::RenderStyledPath(QImage& target, const QPainterPath& path, const QColor& color,
+                                   const QPoint& offset, const QRect& clip,
+                                   const TextViewStyle& style) {
+  if (path.isEmpty()) {
+    return;
+  }
+
+  TextGlyphRun run;
+  run.path = path;
+  run.bounds = path.boundingRect();
+  run.color = color;
+  run.underline = false;
+  run.strikeout = false;
+
+  QVector<TextGlyphRun> runs;
+  runs.append(run);
+  DrawStyledRuns(target, runs, offset, clip, style);
 }

@@ -21,6 +21,7 @@
 #ifndef EFFECTFIELD_H
 #define EFFECTFIELD_H
 
+#include <QMutex>
 #include <QObject>
 #include <QVariant>
 #include <QVector>
@@ -427,6 +428,16 @@ signals:
   void EnabledChanged(bool);
 
 private:
+  friend class KeyframeDataChange;
+  friend class KeyframeAdd;
+  friend class KeyframeDelete;
+  friend class SetQVariant;
+
+  /**
+   * @brief Guards persistent data and keyframes while the UI edits them and the renderer reads them
+   */
+  mutable QMutex value_mutex_;
+
   /**
    * @brief Internal type variable set in the constructor. Access with type().
    */

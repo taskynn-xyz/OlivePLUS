@@ -4,6 +4,7 @@
 body { font-family: "Segoe UI", sans-serif; font-size: 10pt; }
 h1 { font-size: 16pt; margin-bottom: 2px; }
 h2 { font-size: 12pt; margin-top: 18px; margin-bottom: 4px; color: #0078d4; }
+h3 { font-size: 11pt; margin-top: 12px; margin-bottom: 3px; color: #555; }
 p.sub { color: #666; margin-top: 0; }
 li { margin-bottom: 3px; }
 code { font-family: Consolas, monospace; }
@@ -11,13 +12,152 @@ code { font-family: Consolas, monospace; }
 </head>
 <body>
 
-<h1>OlivePLUS 1.0.2</h1>
-<p style="color:#666; margin-top:0;">Changes compared to vanilla Olive 0.1.2</p>
+<h1>OlivePLUS 1.1</h1>
+<p style="color:#666; margin-top:0;">December 2026 - Changes compared to vanilla Olive 0.1.2</p>
 
 <p>OlivePLUS is a fork of <b>Olive 0.1.2</b>, the last release of the original Olive non-linear
-video editor. Everything listed below is new or changed in OlivePLUS 1.0.2; the upstream 0.1.2
-feature set (timeline, project/media handling, transitions, the original effects, export to
-FFmpeg formats) is still there underneath.</p>
+video editor. Everything listed below is new or changed in OlivePLUS 1.1 (followed by the 1.0.2
+and 1.0.1 sections); the upstream 0.1.2 feature set (timeline, project/media handling,
+transitions, the original effects, export to FFmpeg formats) is still there underneath.</p>
+
+<h2>New in 1.1 (December 2026)</h2>
+
+<h3>Plug-ins and effects</h3>
+<ul>
+  <li><b>OpenFX (OFX) plug-in support</b> - video OFX effects and generators load from
+      <code>OFX_PLUGIN_PATH</code>, bundled <code>ofx</code> / <code>effects/ofx</code> folders and
+      the standard OFX locations on Windows, Linux and macOS. CPU rendering supports RGBA float and
+      byte images, preview-quality scaling, generators without input, and OFX effects on adjustment
+      layers. OFX parameters map to effect rows: Double, Integer, Boolean, Choice, RGBA/RGB, String
+      and 2D/3D vectors; hidden parameters are skipped. Animated parameters read Olive keyframes,
+      so motion-dependent plug-ins work. OFX groups and pages become collapsible sections in Effect
+      Controls, including Sapphire-style section grouping. OpenFX transitions, paint and retimer
+      plug-ins, OpenGL OFX plug-ins and custom OFX overlay UI are not supported.</li>
+  <li><b>Effect picker window</b> - Add Effect and Add Transition open a searchable floating window
+      with a category tree instead of a cascading menu. Type to filter, then double-click or press
+      Enter.</li>
+  <li><b>Mask effect</b> (Distort) - Bezier mode with a closed path you can drag in the viewer with
+      keyframable anchors and handles, plus Auto Subject mode that estimates the foreground from
+      border colours, edges, centre bias, sensitivity, feathering and temporal smoothing.</li>
+  <li><b>Variable font axes</b> - the Text and Title effects list sliders for each axis of a
+      variable font (for example weight and width). Title also wraps and aligns text using the
+      variable font metrics.</li>
+  <li><b>Effect ordering</b> - plain image effects and OFX effects now run in sequence space after
+      the clip's Transform / 3D Transform, so they are not transformed twice. Nested sequences keep
+      the normal chain. CPU image effects receive the real frame width, height and stride.</li>
+  <li><b>Thread-safe effect fields</b> - effect values and keyframes are guarded while the UI edits
+      them and render threads read them. Keyframe undo/redo, NaN guards, keyframe lookup fallbacks
+      and effect value clamping reduce crashes and invalid values during editing.</li>
+  <li><b>Text and value safety</b> - text rendering clamps invalid padding, position, outline and
+      shadow values; Title and Rich Text guard against bad sizes and NaN; the timecode effect
+      applies its prepend text; label sliders ignore NaN, avoid overflow and never display
+      <code>-0</code>.</li>
+</ul>
+
+<h3>Playback cache and performance</h3>
+<ul>
+  <li><b>Automatic playback cache</b> - preview frames are cached as they render in RAM up to the
+      configured limit, then in a temporary disk cache up to the disk limit. Cached frames are
+      reused for playback and prerendering. Editing a clip marks old frames stale instead of
+      showing them; changing sequence or preview quality clears the cache. Limits are set in
+      Preferences &gt; Playback and in the prerender dialog.</li>
+  <li><b>Cache bar</b> - a bar above the timeline shows cached frames in green and stale frames in
+      blue.</li>
+  <li><b>Prerender dialog</b> (Playback &gt; Prerender..., Ctrl+Shift+R) - prerenders into the
+      playback cache for the entire sequence, work area, playhead to end, start to playhead,
+      selected clips or a custom range. Options include preview quality, frame step, skip or
+      overwrite existing frames, retries, reverse order and clearing the cache first. Shows
+      progress, counts, elapsed/remaining time, and supports pause, resume, stop and clear. It
+      renders a private sequence copy on a shared OpenGL context, so it does not move the playhead
+      and stops if the project changes.</li>
+  <li><b>CPU Threads</b> (<i>Preferences &gt; General</i>, formerly Preview Threads) - controls
+      decoding and CPU effects (OFX, Mask, blur and shape feathering) through a shared thread pool.
+      Automatic uses all cores. GPU compositing still runs on the render thread.</li>
+  <li><b>Rendering and UI performance</b> - cached timeline base layer and ruler, viewer mipmaps
+      built only when the image is minified, cached viewer timecodes and sequence end frame, faster
+      keyframe drawing and graph curve caching, and reduced per-frame copies.</li>
+</ul>
+
+<h3>Interface and themes</h3>
+<ul>
+  <li><b>25 colorways</b> - Olive Dark and Olive Light (default), Midnight, Nord, Forest, Ocean,
+      Dusk, Ember, Wine, Graphite, Cobalt, Solarized Dark/Light, Gruvbox Dark/Light, Dracula,
+      Tokyo Night, Monokai, Catppuccin Mocha/Latte, Rose Pine, Paper, Sand, Mint and Lavender, plus
+      native Windows styling. Pick them from the new <b>Settings &gt; Colorway</b> menu or
+      Preferences &gt; Appearance, with a live preview and Cancel restoring the previous colorway.
+      Custom-painted panels use the theme colours too.</li>
+  <li><b>Settings menu and Preferences redesign</b> - the old Preferences menu item moved to the
+      new Settings menu. Preferences now has a sidebar (General, Behavior, Appearance, Animations,
+      Playback, Audio, Keyboard), grouped controls and a colorway preview.</li>
+  <li><b>Project panel and controls</b> - cleaner toolbar spacing, exclusive checkable
+      Tree/Icon/List view buttons, and refreshed check, chevron and control styling across menus,
+      combo boxes, sliders and checkboxes. Styles and palettes apply application-wide, so dialogs,
+      menus and floating panels follow the theme.</li>
+  <li><b>Timeline clip badges</b> - clips show type icons and labels for Video, Audio, Image,
+      Sequence, Text, Shape, Solid, Camera, Null, Adjustment and 3D Transform; tooltips show the
+      types and the clip's parent name.</li>
+  <li><b>Range Select tool</b> (R, or Tools &gt; Range Select Tool) - drag in the timeline or ruler
+      to set the work area (In/Out range) with a visible accent overlay; a zero-length drag clears
+      it.</li>
+  <li><b>Effect Controls</b> - OFX groups and pages appear as collapsible sections, layout and
+      keyframe navigator alignment were corrected, and effects animate in and out with the shared
+      motion system.</li>
+</ul>
+
+<h3>Animations, scrolling and zooming</h3>
+<ul>
+  <li><b>New Preferences &gt; Animations page</b> - Enable UI Animations, Animation Speed and Motion
+      Blur strength; Smooth Scrolling with duration and wheel speed; Smooth Zooming with duration
+      and wheel speed; and Zoom Around Mouse Pointer. All settings are saved in the configuration
+      file.</li>
+  <li><b>Smoother scrolling</b> - eased wheel scrolling in the timeline, viewer waveform and
+      picture, effect controls, keyframe view and graph editor. New wheel input retargets from the
+      current position, so motion does not jump or snap back between frames.</li>
+  <li><b>Smoother zooming</b> - eased wheel zooming in the timeline, viewer, effect keyframes and
+      graph editor, anchored to the mouse pointer when enabled (or the playhead/view centre when
+      disabled). Viewer zoom keeps its scroll position instead of recentering, and zoom buttons use
+      the same smooth path.</li>
+  <li><b>UI motion system</b> - shared fluid motion for menus, effect panels and collapsing
+      sections, with configurable speed, blur and an instant-change mode when animations are
+      disabled. Collapsing and expanding again mid-animation continues from the current height and
+      opacity instead of restarting or snapping.</li>
+  <li><b>Playback snap fix</b> - the viewer no longer resets its playback clock when audio wakes
+      up, which could make the playhead step back to the previous frame. Playback uses a monotonic
+      timer and precise update timer; timeline auto-scroll keeps repainting while smooth-scrolling.</li>
+</ul>
+
+<h3>Graph editor and keyframes</h3>
+<ul>
+  <li><b>Rebuilt Graph Editor</b> - header with the selected clip/effect/property and keyframe
+      count, Linear / Bezier / Hold / Ease In/Out buttons, Fit Selection / Fit All / Reset View
+      buttons, keyframe navigator, a value bar with per-curve show/hide buttons and drag sliders,
+      and an empty state with hints.</li>
+  <li><b>Curve editing</b> - click a curve to add a key; drag keys or Bezier handles; marquee and
+      Shift-select keys; middle-drag to pan; wheel scroll and Ctrl+wheel zoom. Shift locks handles
+      to one axis and Ctrl breaks handle symmetry. The easing context menu offers Ease In/Out, Sharp
+      In/Out, Ease In and Ease Out. Handles can cross the segment midpoint to make S-curves.</li>
+  <li><b>Shortcuts and nudging</b> - arrow keys nudge selected keys in time/value (Shift moves 10),
+      0 fits all, 1 fits selection, R resets view, Esc clears selection.</li>
+  <li><b>Keyframe view</b> - faster cached keyframe drawing, smooth cursor-anchored zoom, and shared
+      easing commands.</li>
+  <li><b>Graph view smooth motion</b> - eased pan/zoom that retargets from the current view and
+      cancels smoothing on direct pans or external setters.</li>
+</ul>
+
+<h3>Fixes and compatibility</h3>
+<ul>
+  <li>Parenting choices in the timeline Parent menu and Clip Properties are limited to the tracks
+      directly above and below each selected clip's own track, keep an existing parent listed, and
+      reject cycles.</li>
+  <li>Project loading accepts both wrapped (<code>&lt;sequences&gt;&lt;sequence&gt;...</code>) and
+      older flat project XML layouts, fixes progress division by zero, and only opens a sequence
+      whose <code>open</code> flag is 1.</li>
+  <li>Copying a sequence for prerendering preserves parent links and shared transitions.</li>
+  <li>Fixed stale preview frames after changes, cache invalidation on sequence/quality changes, and
+      viewer scroll reset on zoom.</li>
+  <li>Build: variable fonts require FreeType; CI installs FreeType on Windows, Linux and macOS.
+      OpenFX headers are bundled under <code>include/openfx</code> (BSD-3-Clause).</li>
+</ul>
 
 <h2>New in 1.0.2</h2>
 <ul>

@@ -21,7 +21,11 @@
 #include "keyframeview.h"
 
 #include <QMouseEvent>
+#include <QHash>
+#include <QSet>
+#include <QSignalBlocker>
 #include <QtMath>
+#include <QWheelEvent>
 
 #include "effects/effect.h"
 #include "ui/collapsiblewidget.h"
@@ -42,6 +46,8 @@
 #include "effects/keyframe.h"
 #include "ui/graphview.h"
 #include "ui/menu.h"
+#include "ui/smoothmotion.h"
+#include "ui/styling.h"
 
 KeyframeView::KeyframeView(QWidget *parent) :
   QWidget(parent),
@@ -53,8 +59,16 @@ KeyframeView::KeyframeView(QWidget *parent) :
   select_rect(false),
   x_scroll(0),
   y_scroll(0),
-  scroll_drag(false)
+  scroll_drag(false),
+  zoom_motion_(nullptr),
+  zoom_anchor_x_(0),
+  zoom_anchor_content_x_(0.0)
 {
+  zoom_motion_ = new olive::ui::SmoothScalar(this);
+  connect(zoom_motion_, &olive::ui::SmoothScalar::valueChanged, this, [this](double v) {
+    apply_zoom_animated(v);
+  });
+
   setFocusPolicy(Qt::ClickFocus);
   setMouseTracking(true);
 
@@ -84,6 +98,8 @@ void KeyframeView::show_context_menu(const QPoint& pos) {
     Menu* easing_menu = new Menu(tr("Easing"));
     QAction* ease_both = easing_menu->addAction(tr("Ease In/Out"));
     ease_both->setProperty("easing", int(KEYFRAME_EASING_IN_OUT));
+    QAction* sharp_both = easing_menu->addAction(tr("Sharp In/Out (fast middle)"));
+    sharp_both->setProperty("easing", int(KEYFRAME_EASING_SHARP_IN_OUT));
     QAction* ease_in = easing_menu->addAction(tr("Ease In (arrive slowly)"));
     ease_in->setProperty("easing", int(KEYFRAME_EASING_IN));
     QAction* ease_out = easing_menu->addAction(tr("Ease Out (leave slowly)"));
@@ -98,6 +114,7 @@ void KeyframeView::show_context_menu(const QPoint& pos) {
     QVector<QAction*> easing_actions;
     easing_actions.append(bezier);
     easing_actions.append(ease_both);
+    easing_actions.append(sharp_both);
     easing_actions.append(ease_in);
     easing_actions.append(ease_out);
     for (int i=0;i<easing_actions.size();i++) {
@@ -136,7 +153,7 @@ void KeyframeView::menu_set_key_type(QAction* a) {
       ca->append(new SetInt(&f->keyframes[selected_keyframes.at(i)].type, a->data().toInt()));
     }
     olive::UndoStack.push(ca);
-    update_ui(false);
+    update_effect_ui();
   }
 }
 
@@ -164,37 +181,40 @@ void KeyframeView::paintEvent(QPaintEvent*) {
       if (container->IsExpanded()) {
         for (int j=0;j<e->row_count();j++) {
           EffectRow* row = e->row(j);
+          if (!container->IsRowVisible(j)) continue;
 
           int keyframe_y = container->GetRowY(j, this);
 
-          QVector<long> key_times;
-
-          for (int l=0;l<row->FieldCount();l++) {
+          // Count how many fields have a key at each time once. The old code
+          // rescanned every field for every keyframe, which was O(keys squared).
+          const int field_count = row->FieldCount();
+          QHash<long, int> appearances;
+          for (int l=0;l<field_count;l++) {
             EffectField* f = row->Field(l);
             for (int k=0;k<f->keyframes.size();k++) {
-              if (!key_times.contains(f->keyframes.at(k).time)) {
-                bool keyframe_selected = keyframeIsSelected(f, k);
-                long keyframe_frame = adjust_row_keyframe(row, f->keyframes.at(k).time, visible_in);
+              appearances[f->keyframes.at(k).time]++;
+            }
+          }
 
-                // see if any other keyframes have this time
-                int appearances = 0;
-                for (int m=0;m<row->FieldCount();m++) {
-                  EffectField* compf = row->Field(m);
-                  for (int n=0;n<compf->keyframes.size();n++) {
-                    if (f->keyframes.at(k).time == compf->keyframes.at(n).time) {
-                      appearances++;
-                    }
-                  }
-                }
+          QSet<long> drawn_times;
+          for (int l=0;l<field_count;l++) {
+            EffectField* f = row->Field(l);
+            for (int k=0;k<f->keyframes.size();k++) {
+              const long key_time = f->keyframes.at(k).time;
+              if (drawn_times.contains(key_time)) {
+                continue;
+              }
+              drawn_times.insert(key_time);
 
-                if (appearances != row->FieldCount()) {
-                  QColor cc = get_curve_color(l, row->FieldCount());
-                  draw_keyframe(p, f->keyframes.at(k).type, getScreenPointFromFrame(panel_effect_controls->zoom, keyframe_frame) - x_scroll, keyframe_y, keyframe_selected, cc.red(), cc.green(), cc.blue());
-                } else {
-                  draw_keyframe(p, f->keyframes.at(k).type, getScreenPointFromFrame(panel_effect_controls->zoom, keyframe_frame) - x_scroll, keyframe_y, keyframe_selected);
-                }
+              bool keyframe_selected = keyframeIsSelected(f, k);
+              long keyframe_frame = adjust_row_keyframe(row, key_time, visible_in);
+              int keyframe_x = getScreenPointFromFrame(panel_effect_controls->zoom, keyframe_frame) - x_scroll;
 
-                key_times.append(f->keyframes.at(k).time);
+              if (appearances.value(key_time) != field_count) {
+                QColor cc = get_curve_color(l, field_count);
+                draw_keyframe(p, f->keyframes.at(k).type, keyframe_x, keyframe_y, keyframe_selected, cc.red(), cc.green(), cc.blue());
+              } else {
+                draw_keyframe(p, f->keyframes.at(k).type, keyframe_x, keyframe_y, keyframe_selected);
               }
             }
           }
@@ -214,7 +234,7 @@ void KeyframeView::paintEvent(QPaintEvent*) {
 
     int playhead_x = getScreenPointFromFrame(panel_effect_controls->zoom, olive::ActiveSequence->playhead-visible_in) - x_scroll;
     if (dragging && panel_timeline->snapped) {
-      p.setPen(Qt::white);
+      p.setPen(olive::styling::CurrentTheme().text);
     } else {
       p.setPen(Qt::red);
     }
@@ -232,7 +252,71 @@ void KeyframeView::paintEvent(QPaintEvent*) {
 }
 
 void KeyframeView::wheelEvent(QWheelEvent *e) {
+  if (e->modifiers() & Qt::ControlModifier) {
+    int delta = e->angleDelta().y();
+    if (delta == 0) {
+      delta = -e->angleDelta().x();
+    }
+    if (delta != 0) {
+      const double exponent = double(delta) / 120.0 * olive::ui::ZoomWheelSensitivity();
+      zoom_by(qPow(1.25, exponent), e->pos().x());
+    }
+    e->accept();
+    return;
+  }
   emit wheel_event_signal(e);
+}
+
+void KeyframeView::zoom_by(double factor, int anchor_x) {
+  if (panel_effect_controls == nullptr || zoom_motion_ == nullptr
+      || !qIsFinite(factor) || factor <= 0.0) {
+    return;
+  }
+
+  const double displayed_zoom = panel_effect_controls->zoom;
+  const double base_zoom = zoom_motion_->active() ? zoom_motion_->target() : displayed_zoom;
+  const double new_zoom = qBound(0.001, base_zoom * factor, 1000.0);
+  if (qFuzzyCompare(base_zoom, new_zoom)) {
+    return;
+  }
+
+  if (!olive::ui::ZoomAroundCursor() || anchor_x < 0) {
+    anchor_x = width() / 2;
+  }
+  anchor_x = qBound(0, anchor_x, qMax(0, width() - 1));
+
+  const double current_scroll = (panel_effect_controls->horizontalScrollBar != nullptr)
+      ? double(panel_effect_controls->horizontalScrollBar->value()) : double(x_scroll);
+  zoom_anchor_x_ = anchor_x;
+  zoom_anchor_content_x_ = double(anchor_x + current_scroll) / qMax(0.001, displayed_zoom);
+
+  if (!zoom_motion_->active()
+      && !qFuzzyCompare(zoom_motion_->value() + 1.0, displayed_zoom + 1.0)) {
+    QSignalBlocker blocker(zoom_motion_);
+    zoom_motion_->SnapTo(displayed_zoom);
+  }
+
+  zoom_motion_->SetTarget(new_zoom, olive::ui::SmoothZoomDuration());
+}
+
+void KeyframeView::apply_zoom_animated(double new_zoom) {
+  if (panel_effect_controls == nullptr) {
+    return;
+  }
+
+  panel_effect_controls->zoom = new_zoom;
+  if (header != nullptr) {
+    header->update_zoom(new_zoom);
+  }
+
+  const int max_width = getScreenPointFromFrame(new_zoom, qMax(0L, visible_out - visible_in));
+  const int max_scroll = qMax(0, max_width - width());
+  const int new_scroll = qBound(0, qRound(zoom_anchor_content_x_ * new_zoom - double(zoom_anchor_x_)), max_scroll);
+  if (panel_effect_controls->horizontalScrollBar != nullptr) {
+    panel_effect_controls->horizontalScrollBar->setMaximum(max_scroll);
+    panel_effect_controls->horizontalScrollBar->setValue(new_scroll);
+  }
+  update();
 }
 
 bool KeyframeView::keyframeIsSelected(EffectField *field, int keyframe) {
@@ -265,7 +349,13 @@ void KeyframeView::set_y_scroll(int s) {
 
 void KeyframeView::resize_move(double d) {
   panel_effect_controls->zoom *= d;
-  header->update_zoom(panel_effect_controls->zoom);
+  if (header != nullptr) {
+    header->update_zoom(panel_effect_controls->zoom);
+  }
+  if (zoom_motion_ != nullptr) {
+    QSignalBlocker blocker(zoom_motion_);
+    zoom_motion_->SnapTo(panel_effect_controls->zoom);
+  }
   update();
 }
 
@@ -458,7 +548,7 @@ void KeyframeView::mouseMoveEvent(QMouseEvent* event) {
 
       dragging = true;
 
-      update_ui(false);
+      update_effect_ui();
     }
   }
 }
@@ -481,5 +571,5 @@ void KeyframeView::mouseReleaseEvent(QMouseEvent*) {
   mousedown = false;
   scroll_drag = false;
   panel_timeline->snapped = false;
-  update_ui(false);
+  update_effect_ui();
 }

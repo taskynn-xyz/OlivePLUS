@@ -23,7 +23,11 @@
 #include <QMenuBar>
 #include <QAction>
 #include <QVBoxLayout>
-#include <QTabWidget>
+#include <QHBoxLayout>
+#include <QListWidget>
+#include <QStackedWidget>
+#include <QPainter>
+#include <QPainterPath>
 #include <QLineEdit>
 #include <QLabel>
 #include <QComboBox>
@@ -54,6 +58,94 @@
 #include "ui/mainwindow.h"
 #include "dialogs/newsequencedialog.h"
 
+namespace {
+
+bool is_native_theme(olive::styling::Style style) {
+  return style == olive::styling::kNativeDarkIcons || style == olive::styling::kNativeLightIcons;
+}
+
+void refresh_theme_panels() {
+  if (panel_timeline != nullptr) panel_timeline->repaint_timeline();
+  if (panel_effect_controls != nullptr) panel_effect_controls->update_keyframes();
+  if (panel_graph_editor != nullptr) panel_graph_editor->update_panel();
+  if (panel_sequence_viewer != nullptr) panel_sequence_viewer->update();
+  if (panel_footage_viewer != nullptr) panel_footage_viewer->update();
+  if (olive::MainWindow != nullptr) olive::MainWindow->update();
+}
+
+} // namespace
+
+class ThemePreviewWidget : public QWidget {
+public:
+  explicit ThemePreviewWidget(QWidget* parent = nullptr) :
+    QWidget(parent),
+    theme_(olive::styling::GetTheme(olive::styling::kOliveDefaultDark)) {
+    setMinimumHeight(112);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  }
+
+  void SetTheme(const olive::styling::Theme& theme) {
+    theme_ = theme;
+    update();
+  }
+
+protected:
+  void paintEvent(QPaintEvent*) override {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+
+    const QRectF outer = rect().adjusted(1, 1, -1, -1);
+    QPainterPath outer_path;
+    outer_path.addRoundedRect(outer, 8, 8);
+    p.fillPath(outer_path, theme_.window);
+    p.setPen(QPen(theme_.border, 1));
+    p.drawPath(outer_path);
+
+    const QRectF panel = outer.adjusted(12, 12, -12, -36);
+    p.setPen(QPen(theme_.border, 1));
+    p.setBrush(theme_.surface);
+    p.drawRoundedRect(panel, 6, 6);
+
+    p.setPen(Qt::NoPen);
+    p.setBrush(theme_.text);
+    p.drawRoundedRect(QRectF(panel.left() + 12, panel.top() + 13, panel.width() * 0.34, 6), 3, 3);
+    p.setBrush(theme_.disabled_text);
+    p.drawRoundedRect(QRectF(panel.left() + 12, panel.top() + 26, panel.width() * 0.52, 4), 2, 2);
+
+    p.setPen(QPen(theme_.border, 1));
+    p.setBrush(theme_.field);
+    p.drawRoundedRect(QRectF(panel.left() + 12, panel.top() + 40, panel.width() * 0.40, 18), 4, 4);
+
+    p.setPen(Qt::NoPen);
+    p.setBrush(theme_.accent_solid);
+    p.drawRoundedRect(QRectF(panel.right() - 92, panel.top() + 40, 80, 18), 4, 4);
+    p.setBrush(theme_.accent_text);
+    p.drawRoundedRect(QRectF(panel.right() - 80, panel.top() + 46, 56, 6), 3, 3);
+
+    QFont title_font = p.font();
+    title_font.setBold(true);
+    p.setFont(title_font);
+    p.setPen(theme_.text);
+    p.drawText(panel.adjusted(12, 8, -12, 0), Qt::AlignTop | Qt::AlignRight, theme_.name);
+
+    const QColor swatches[] = {
+      theme_.window, theme_.surface, theme_.field, theme_.border,
+      theme_.text, theme_.accent, theme_.selection
+    };
+    const int count = int(sizeof(swatches) / sizeof(swatches[0]));
+    const qreal gap = 6;
+    const qreal width = (outer.width() - 24 - gap * (count - 1)) / count;
+    p.setPen(Qt::NoPen);
+    for (int i=0;i<count;i++) {
+      p.setBrush(swatches[i]);
+      p.drawRoundedRect(QRectF(outer.left() + 12 + i * (width + gap), outer.bottom() - 24, width, 12), 3, 3);
+    }
+  }
+
+private:
+  olive::styling::Theme theme_;
+};
+
 KeySequenceEditor::KeySequenceEditor(QWidget* parent, QAction* a)
   : QKeySequenceEdit(parent), action(a) {
   setKeySequence(action->shortcut());
@@ -80,9 +172,14 @@ QString KeySequenceEditor::export_shortcut() {
 }
 
 PreferencesDialog::PreferencesDialog(QWidget *parent) :
-  QDialog(parent)
+  QDialog(parent),
+  theme_preview_(nullptr),
+  original_style_(olive::CurrentConfig.style)
 {
   setWindowTitle(tr("Preferences"));
+  setSizeGripEnabled(true);
+  resize(940, 680);
+  setMinimumSize(760, 540);
 
   setup_ui();
 
@@ -214,6 +311,11 @@ void PreferencesDialog::accept() {
     }
   }
 
+  const olive::styling::Style selected_style =
+      static_cast<olive::styling::Style>(ui_style->currentData().toInt());
+  const bool style_needs_restart = (selected_style != original_style_)
+      && (is_native_theme(selected_style) || is_native_theme(original_style_));
+
   // Check if any settings will require a restart of Olive
   if (bool_requires_restart
       || olive::CurrentConfig.gpu_acceleration != gpu_acceleration_combobox->currentIndex()
@@ -222,7 +324,7 @@ void PreferencesDialog::accept() {
       || olive::CurrentConfig.thumbnail_resolution != thumbnail_res_spinbox->value()
       || olive::CurrentConfig.waveform_resolution != waveform_res_spinbox->value()
       || olive::CurrentConfig.css_path != custom_css_fn->text()
-      || olive::CurrentConfig.style != static_cast<olive::styling::Style>(ui_style->currentData().toInt())) {
+      || style_needs_restart) {
 
     // any changes to these settings will require a restart - ask the user if we should do one now or later
 
@@ -269,12 +371,20 @@ void PreferencesDialog::accept() {
   olive::CurrentConfig.upcoming_queue_type = upcoming_queue_type->currentIndex();
   olive::CurrentConfig.previous_queue_size = previous_queue_spinbox->value();
   olive::CurrentConfig.previous_queue_type = previous_queue_type->currentIndex();
+  olive::CurrentConfig.playback_cache_ram_mb = playback_cache_ram_spinbox->value();
+  olive::CurrentConfig.playback_cache_disk_mb = playback_cache_disk_spinbox->value();
 
   olive::CurrentConfig.preferred_audio_output = audio_output_devices->currentData().toString();
   olive::CurrentConfig.preferred_audio_input = audio_input_devices->currentData().toString();
   olive::CurrentConfig.audio_rate = audio_sample_rate->currentData().toInt();
 
   olive::CurrentConfig.effect_textbox_lines = effect_textbox_lines_field->value();
+  olive::CurrentConfig.ui_animation_speed = ui_animation_speed_spinbox->value();
+  olive::CurrentConfig.ui_motion_blur = ui_motion_blur_spinbox->value();
+  olive::CurrentConfig.smooth_scroll_ms = smooth_scroll_ms_spinbox->value();
+  olive::CurrentConfig.scroll_wheel_sensitivity = scroll_wheel_sensitivity_spinbox->value();
+  olive::CurrentConfig.smooth_zoom_ms = smooth_zoom_ms_spinbox->value();
+  olive::CurrentConfig.zoom_wheel_sensitivity = zoom_wheel_sensitivity_spinbox->value();
   olive::CurrentConfig.gpu_acceleration = gpu_acceleration_combobox->currentIndex();
   olive::CurrentConfig.render_threads = render_threads_spinbox->value();
   if (gpu_device_combobox != nullptr) {
@@ -292,7 +402,14 @@ void PreferencesDialog::accept() {
     *bool_value[i] = bool_ui.at(i)->isChecked();
   }
 
-  olive::CurrentConfig.style = static_cast<olive::styling::Style>(ui_style->currentData().toInt());
+  olive::CurrentConfig.style = selected_style;
+
+  // Built-in colorways apply immediately; only native UI changes need a restart.
+  if (!restart_after_saving && !style_needs_restart && !is_native_theme(selected_style)
+      && olive::MainWindow != nullptr) {
+    olive::MainWindow->Restyle();
+    refresh_theme_panels();
+  }
 
   // Check if the thumbnail or waveform icon
   if (olive::CurrentConfig.thumbnail_resolution != thumbnail_res_spinbox->value()
@@ -356,6 +473,35 @@ void PreferencesDialog::accept() {
 
     QProcess::startDetached(QApplication::applicationFilePath(), { olive::ActiveProjectFilename });
   }
+}
+
+void PreferencesDialog::theme_selection_changed() {
+  if (ui_style == nullptr) return;
+
+  const olive::styling::Style selected =
+      static_cast<olive::styling::Style>(ui_style->currentData().toInt());
+  if (theme_preview_ != nullptr) {
+    theme_preview_->SetTheme(olive::styling::GetTheme(selected));
+  }
+
+  // Preview built-in colorways live. Native UI switching needs a restart instead.
+  if (!is_native_theme(original_style_) && !is_native_theme(selected)
+      && olive::MainWindow != nullptr && olive::CurrentConfig.style != selected) {
+    olive::CurrentConfig.style = selected;
+    olive::MainWindow->Restyle();
+    refresh_theme_panels();
+  }
+}
+
+void PreferencesDialog::reject() {
+  if (olive::CurrentConfig.style != original_style_) {
+    olive::CurrentConfig.style = original_style_;
+    if (olive::MainWindow != nullptr) {
+      olive::MainWindow->Restyle();
+      refresh_theme_panels();
+    }
+  }
+  QDialog::reject();
 }
 
 void PreferencesDialog::reset_default_shortcut() {
@@ -502,7 +648,34 @@ void PreferencesDialog::edit_default_sequence_settings()
 
 void PreferencesDialog::setup_ui() {
   QVBoxLayout* verticalLayout = new QVBoxLayout(this);
-  QTabWidget* tabWidget = new QTabWidget(this);
+  verticalLayout->setContentsMargins(12, 12, 12, 12);
+  verticalLayout->setSpacing(10);
+
+  QHBoxLayout* content_layout = new QHBoxLayout();
+  content_layout->setSpacing(14);
+
+  QVBoxLayout* nav_layout = new QVBoxLayout();
+  nav_layout->setSpacing(4);
+
+  QLabel* nav_title = new QLabel(tr("Settings"), this);
+  nav_title->setObjectName("settingsNavTitle");
+  nav_layout->addWidget(nav_title);
+
+  QListWidget* settings_nav = new QListWidget(this);
+  settings_nav->setObjectName("settingsNav");
+  settings_nav->setFixedWidth(176);
+  nav_layout->addWidget(settings_nav, 1);
+  content_layout->addLayout(nav_layout);
+
+  QStackedWidget* settings_stack = new QStackedWidget(this);
+  content_layout->addWidget(settings_stack, 1);
+
+  connect(settings_nav, SIGNAL(currentRowChanged(int)), settings_stack, SLOT(setCurrentIndex(int)));
+
+  auto add_page = [&](QWidget* page, const QString& title) {
+    settings_stack->addWidget(page);
+    new QListWidgetItem(title, settings_nav);
+  };
 
   // row counter used to ease adding new rows
   int row = 0;
@@ -605,18 +778,18 @@ void PreferencesDialog::setup_ui() {
 
   row++;
 
-  // General -> Preview Threads
-  general_layout->addWidget(new QLabel(tr("Preview Threads:")), row, 0);
+  // General -> CPU Threads
+  general_layout->addWidget(new QLabel(tr("CPU Threads:")), row, 0);
 
   render_threads_spinbox = new QSpinBox(this);
   render_threads_spinbox->setMinimum(0);
   render_threads_spinbox->setMaximum(64);
   render_threads_spinbox->setSpecialValueText(tr("Automatic"));
   render_threads_spinbox->setValue(olive::CurrentConfig.render_threads);
-  render_threads_spinbox->setToolTip(tr("How many CPU threads each decoder may use while preparing previews. "
-                                        "Automatic lets the decoder use as many as it wants (normally every core). "
-                                        "Lower values keep Olive from saturating the CPU in the background. The "
-                                        "Viewer composites on a single GPU render thread either way."));
+  render_threads_spinbox->setToolTip(tr("How many CPU threads Olive may use for decoding and CPU effects "
+                                        "while preparing previews. Automatic uses every CPU core. Lower values "
+                                        "keep Olive from saturating the CPU in the background. The Viewer "
+                                        "composites on a single GPU render thread either way."));
   general_layout->addWidget(render_threads_spinbox, row, 1, 1, 4);
 
   row++;
@@ -654,11 +827,11 @@ void PreferencesDialog::setup_ui() {
   connect(default_sequence_settings, SIGNAL(clicked(bool)), this, SLOT(edit_default_sequence_settings()));
   general_layout->addWidget(default_sequence_settings);
 
-  tabWidget->addTab(general_tab, tr("General"));
+  add_page(general_tab, tr("General"));
 
   // Behavior
   QWidget* behavior_tab = new QWidget(this);
-  tabWidget->addTab(behavior_tab, tr("Behavior"));
+  add_page(behavior_tab, tr("Behavior"));
 
   ColumnedGridLayout* behavior_tab_layout = new ColumnedGridLayout(behavior_tab, 2);
 
@@ -729,57 +902,200 @@ void PreferencesDialog::setup_ui() {
 
   // Appearance
   QWidget* appearance_tab = new QWidget(this);
-  tabWidget->addTab(appearance_tab, tr("Appearance"));
+  add_page(appearance_tab, tr("Appearance"));
 
+  QVBoxLayout* appearance_layout = new QVBoxLayout(appearance_tab);
+  appearance_layout->setSpacing(12);
+
+  // Appearance -> Colorway
+  QGroupBox* colorway_group = new QGroupBox(tr("Colorway"), appearance_tab);
+  QVBoxLayout* colorway_layout = new QVBoxLayout(colorway_group);
+  colorway_layout->setSpacing(8);
+
+  ui_style = new QComboBox(colorway_group);
+  const QVector<olive::styling::Style> colorways = olive::styling::ColorwayStyles();
+  for (int i=0;i<colorways.size();i++) {
+    const olive::styling::Style style = colorways.at(i);
+    const olive::styling::Theme theme = olive::styling::GetTheme(style);
+    const QString label = (style == olive::styling::kOliveDefaultDark)
+        ? tr("Olive Dark (Default)") : theme.name;
+    ui_style->addItem(label, int(style));
+  }
+  ui_style->insertSeparator(ui_style->count());
+  ui_style->addItem(tr("Native"), int(olive::styling::kNativeDarkIcons));
+  ui_style->addItem(tr("Native (Light Icons)"), int(olive::styling::kNativeLightIcons));
+  ui_style->setCurrentIndex(qMax(0, ui_style->findData(int(olive::CurrentConfig.style))));
+  colorway_layout->addWidget(ui_style);
+
+  theme_preview_ = new ThemePreviewWidget(colorway_group);
+  theme_preview_->SetTheme(olive::styling::GetTheme(olive::CurrentConfig.style));
+  colorway_layout->addWidget(theme_preview_);
+
+  QLabel* theme_hint = new QLabel(tr("Pick a colorway to preview it now. Cancel restores the current colorway."), colorway_group);
+  theme_hint->setObjectName("settingsHint");
+  theme_hint->setWordWrap(true);
+  colorway_layout->addWidget(theme_hint);
+
+  connect(ui_style, SIGNAL(currentIndexChanged(int)), this, SLOT(theme_selection_changed()));
+  appearance_layout->addWidget(colorway_group);
+
+  // Appearance -> Interface
+  QGroupBox* interface_group = new QGroupBox(tr("Interface"), appearance_tab);
+  QGridLayout* interface_layout = new QGridLayout(interface_group);
   row = 0;
-
-  QGridLayout* appearance_layout = new QGridLayout(appearance_tab);
-
-  // Appearance -> Theme
-  appearance_layout->addWidget(new QLabel(tr("Theme")), row, 0);
-
-  ui_style = new QComboBox();
-  ui_style->addItem(tr("Olive Dark (Default)"), olive::styling::kOliveDefaultDark);
-  ui_style->addItem(tr("Olive Light"), olive::styling::kOliveDefaultLight);
-  ui_style->addItem(tr("Native"), olive::styling::kNativeDarkIcons);
-  ui_style->addItem(tr("Native (Light Icons)"), olive::styling::kNativeLightIcons);
-  ui_style->setCurrentIndex(olive::CurrentConfig.style);
-  appearance_layout->addWidget(ui_style, row, 1, 1, 2);
-
-  row++;
 
 #ifdef Q_OS_WIN
   // Native menu styling is only available on Windows. Environments like Ubuntu and Mac use the native menu system by
   // default
   QCheckBox* native_menus = new QCheckBox(tr("Use Native Menu Styling"));
   AddBoolPair(native_menus, &olive::CurrentConfig.use_native_menu_styling, true);
-  appearance_layout->addWidget(native_menus, row, 0, 1, 3);
-
+  interface_layout->addWidget(native_menus, row, 0, 1, 3);
   row++;
 #endif
 
-  // Appearance -> Custom CSS
-  appearance_layout->addWidget(new QLabel(tr("Custom CSS:"), this), row, 0);
+  interface_layout->addWidget(new QLabel(tr("Custom CSS:"), interface_group), row, 0);
 
-  custom_css_fn = new QLineEdit(general_tab);
+  custom_css_fn = new QLineEdit(interface_group);
   custom_css_fn->setText(olive::CurrentConfig.css_path);
-  appearance_layout->addWidget(custom_css_fn, row, 1);
+  interface_layout->addWidget(custom_css_fn, row, 1);
 
-  QPushButton* custom_css_browse = new QPushButton(tr("Browse"), general_tab);
+  QPushButton* custom_css_browse = new QPushButton(tr("Browse"), interface_group);
   connect(custom_css_browse, SIGNAL(clicked(bool)), this, SLOT(browse_css_file()));
-  appearance_layout->addWidget(custom_css_browse, row, 2);
+  interface_layout->addWidget(custom_css_browse, row, 2);
 
   row++;
 
-  // Appearance -> Effect Textbox Lines
-  appearance_layout->addWidget(new QLabel(tr("Effect Textbox Lines:"), this), row, 0);
+  QLabel* css_hint = new QLabel(tr("Optional stylesheet. Leave empty to use the selected colorway."), interface_group);
+  css_hint->setObjectName("settingsHint");
+  css_hint->setWordWrap(true);
+  interface_layout->addWidget(css_hint, row, 0, 1, 3);
 
-  effect_textbox_lines_field = new QSpinBox(general_tab);
+  appearance_layout->addWidget(interface_group);
+
+  // Appearance -> Effects
+  QGroupBox* effects_group = new QGroupBox(tr("Effect Controls"), appearance_tab);
+  QGridLayout* effects_layout = new QGridLayout(effects_group);
+  effects_layout->addWidget(new QLabel(tr("Effect Textbox Lines:"), effects_group), 0, 0);
+
+  effect_textbox_lines_field = new QSpinBox(effects_group);
   effect_textbox_lines_field->setMinimum(1);
   effect_textbox_lines_field->setValue(olive::CurrentConfig.effect_textbox_lines);
-  appearance_layout->addWidget(effect_textbox_lines_field, row, 1, 1, 2);
+  effects_layout->addWidget(effect_textbox_lines_field, 0, 1, 1, 2);
 
-  row++;
+  appearance_layout->addWidget(effects_group);
+  appearance_layout->addStretch();
+
+  // Animations
+  QWidget* animations_tab = new QWidget(this);
+  add_page(animations_tab, tr("Animations"));
+
+  QVBoxLayout* animations_layout = new QVBoxLayout(animations_tab);
+  animations_layout->setSpacing(12);
+
+  // Animations -> UI Motion
+  QGroupBox* motion_group = new QGroupBox(tr("UI Motion"), animations_tab);
+  QGridLayout* motion_layout = new QGridLayout(motion_group);
+  int motion_row = 0;
+
+  QCheckBox* enable_ui_animations = new QCheckBox(tr("Enable UI Animations"), motion_group);
+  enable_ui_animations->setToolTip(tr("Animate menus, panels, effects and collapsing sections. Turn off for instant changes."));
+  AddBoolPair(enable_ui_animations, &olive::CurrentConfig.ui_animations);
+  motion_layout->addWidget(enable_ui_animations, motion_row++, 0, 1, 3);
+
+  motion_layout->addWidget(new QLabel(tr("Animation Speed:"), motion_group), motion_row, 0);
+  ui_animation_speed_spinbox = new QDoubleSpinBox(motion_group);
+  ui_animation_speed_spinbox->setRange(0.25, 3.0);
+  ui_animation_speed_spinbox->setSingleStep(0.05);
+  ui_animation_speed_spinbox->setDecimals(2);
+  ui_animation_speed_spinbox->setSuffix(tr("x"));
+  ui_animation_speed_spinbox->setValue(olive::CurrentConfig.ui_animation_speed);
+  ui_animation_speed_spinbox->setToolTip(tr("Higher values make UI transitions faster. 1.00x is normal."));
+  motion_layout->addWidget(ui_animation_speed_spinbox, motion_row++, 1, 1, 2);
+
+  motion_layout->addWidget(new QLabel(tr("Motion Blur:"), motion_group), motion_row, 0);
+  ui_motion_blur_spinbox = new QDoubleSpinBox(motion_group);
+  ui_motion_blur_spinbox->setRange(0.0, 2.0);
+  ui_motion_blur_spinbox->setSingleStep(0.1);
+  ui_motion_blur_spinbox->setDecimals(2);
+  ui_motion_blur_spinbox->setSuffix(tr("x"));
+  ui_motion_blur_spinbox->setValue(olive::CurrentConfig.ui_motion_blur);
+  ui_motion_blur_spinbox->setToolTip(tr("Strength of the blur during UI transitions. Set to 0.00x to use fade only."));
+  motion_layout->addWidget(ui_motion_blur_spinbox, motion_row++, 1, 1, 2);
+
+  QLabel* motion_hint = new QLabel(tr("Animation speed and blur apply to menus, effect panels and collapsing sections."), motion_group);
+  motion_hint->setObjectName("settingsHint");
+  motion_hint->setWordWrap(true);
+  motion_layout->addWidget(motion_hint, motion_row++, 0, 1, 3);
+
+  animations_layout->addWidget(motion_group);
+
+  // Animations -> Scrolling and Zooming
+  QGroupBox* scroll_group = new QGroupBox(tr("Scrolling and Zooming"), animations_tab);
+  QGridLayout* scroll_layout = new QGridLayout(scroll_group);
+  int scroll_row = 0;
+
+  QCheckBox* enable_smooth_scrolling = new QCheckBox(tr("Smooth Scrolling"), scroll_group);
+  enable_smooth_scrolling->setToolTip(tr("Ease wheel scrolling in the timeline, viewers and graph editor."));
+  AddBoolPair(enable_smooth_scrolling, &olive::CurrentConfig.smooth_scrolling);
+  scroll_layout->addWidget(enable_smooth_scrolling, scroll_row++, 0, 1, 3);
+
+  scroll_layout->addWidget(new QLabel(tr("Scroll Smoothing:"), scroll_group), scroll_row, 0);
+  smooth_scroll_ms_spinbox = new QSpinBox(scroll_group);
+  smooth_scroll_ms_spinbox->setRange(30, 1000);
+  smooth_scroll_ms_spinbox->setSingleStep(10);
+  smooth_scroll_ms_spinbox->setSuffix(tr(" ms"));
+  smooth_scroll_ms_spinbox->setValue(olive::CurrentConfig.smooth_scroll_ms);
+  smooth_scroll_ms_spinbox->setToolTip(tr("Time for smooth scrolling to settle. Lower values feel tighter."));
+  scroll_layout->addWidget(smooth_scroll_ms_spinbox, scroll_row++, 1, 1, 2);
+
+  scroll_layout->addWidget(new QLabel(tr("Scroll Speed:"), scroll_group), scroll_row, 0);
+  scroll_wheel_sensitivity_spinbox = new QDoubleSpinBox(scroll_group);
+  scroll_wheel_sensitivity_spinbox->setRange(0.25, 3.0);
+  scroll_wheel_sensitivity_spinbox->setSingleStep(0.05);
+  scroll_wheel_sensitivity_spinbox->setDecimals(2);
+  scroll_wheel_sensitivity_spinbox->setSuffix(tr("x"));
+  scroll_wheel_sensitivity_spinbox->setValue(olive::CurrentConfig.scroll_wheel_sensitivity);
+  scroll_wheel_sensitivity_spinbox->setToolTip(tr("How far one wheel step scrolls."));
+  scroll_layout->addWidget(scroll_wheel_sensitivity_spinbox, scroll_row++, 1, 1, 2);
+
+  scroll_layout->addItem(new QSpacerItem(0, 4, QSizePolicy::Minimum, QSizePolicy::Fixed), scroll_row++, 0, 1, 3);
+
+  QCheckBox* enable_smooth_zooming = new QCheckBox(tr("Smooth Zooming"), scroll_group);
+  enable_smooth_zooming->setToolTip(tr("Ease wheel zooming in the timeline, viewers, effect keyframes and graph editor."));
+  AddBoolPair(enable_smooth_zooming, &olive::CurrentConfig.smooth_zooming);
+  scroll_layout->addWidget(enable_smooth_zooming, scroll_row++, 0, 1, 3);
+
+  scroll_layout->addWidget(new QLabel(tr("Zoom Smoothing:"), scroll_group), scroll_row, 0);
+  smooth_zoom_ms_spinbox = new QSpinBox(scroll_group);
+  smooth_zoom_ms_spinbox->setRange(30, 1000);
+  smooth_zoom_ms_spinbox->setSingleStep(10);
+  smooth_zoom_ms_spinbox->setSuffix(tr(" ms"));
+  smooth_zoom_ms_spinbox->setValue(olive::CurrentConfig.smooth_zoom_ms);
+  smooth_zoom_ms_spinbox->setToolTip(tr("Time for smooth zooming to settle. Lower values feel tighter."));
+  scroll_layout->addWidget(smooth_zoom_ms_spinbox, scroll_row++, 1, 1, 2);
+
+  scroll_layout->addWidget(new QLabel(tr("Zoom Speed:"), scroll_group), scroll_row, 0);
+  zoom_wheel_sensitivity_spinbox = new QDoubleSpinBox(scroll_group);
+  zoom_wheel_sensitivity_spinbox->setRange(0.25, 3.0);
+  zoom_wheel_sensitivity_spinbox->setSingleStep(0.05);
+  zoom_wheel_sensitivity_spinbox->setDecimals(2);
+  zoom_wheel_sensitivity_spinbox->setSuffix(tr("x"));
+  zoom_wheel_sensitivity_spinbox->setValue(olive::CurrentConfig.zoom_wheel_sensitivity);
+  zoom_wheel_sensitivity_spinbox->setToolTip(tr("How much one wheel step zooms."));
+  scroll_layout->addWidget(zoom_wheel_sensitivity_spinbox, scroll_row++, 1, 1, 2);
+
+  QCheckBox* enable_zoom_around_cursor = new QCheckBox(tr("Zoom Around Mouse Pointer"), scroll_group);
+  enable_zoom_around_cursor->setToolTip(tr("Keep the point under the mouse fixed while zooming. Turn off to zoom around the playhead or view center."));
+  AddBoolPair(enable_zoom_around_cursor, &olive::CurrentConfig.zoom_around_cursor);
+  scroll_layout->addWidget(enable_zoom_around_cursor, scroll_row++, 0, 1, 3);
+
+  QLabel* scroll_hint = new QLabel(tr("Smooth motion keeps the current position when new wheel steps arrive, so it does not jump between frames."), scroll_group);
+  scroll_hint->setObjectName("settingsHint");
+  scroll_hint->setWordWrap(true);
+  scroll_layout->addWidget(scroll_hint, scroll_row++, 0, 1, 3);
+
+  animations_layout->addWidget(scroll_group);
+  animations_layout->addStretch();
 
   // Playback
   QWidget* playback_tab = new QWidget(this);
@@ -809,7 +1125,30 @@ void PreferencesDialog::setup_ui() {
   memory_usage_layout->addWidget(previous_queue_type, 1, 2);
   playback_tab_layout->addWidget(memory_usage_group);
 
-  tabWidget->addTab(playback_tab, tr("Playback"));
+  // Playback -> Playback Cache
+  QGroupBox* playback_cache_group = new QGroupBox(playback_tab);
+  playback_cache_group->setTitle(tr("Playback Cache"));
+  QGridLayout* playback_cache_layout = new QGridLayout(playback_cache_group);
+
+  QLabel* playback_cache_info = new QLabel(tr("Preview frames are cached automatically as they render."), playback_tab);
+  playback_cache_info->setWordWrap(true);
+  playback_cache_layout->addWidget(playback_cache_info, 0, 0, 1, 2);
+
+  playback_cache_layout->addWidget(new QLabel(tr("RAM Limit (MB):"), playback_tab), 1, 0);
+  playback_cache_ram_spinbox = new QSpinBox(playback_tab);
+  playback_cache_ram_spinbox->setRange(0, 65536);
+  playback_cache_ram_spinbox->setValue(olive::CurrentConfig.playback_cache_ram_mb);
+  playback_cache_layout->addWidget(playback_cache_ram_spinbox, 1, 1);
+
+  playback_cache_layout->addWidget(new QLabel(tr("Disk Limit (MB):"), playback_tab), 2, 0);
+  playback_cache_disk_spinbox = new QSpinBox(playback_tab);
+  playback_cache_disk_spinbox->setRange(0, 1048576);
+  playback_cache_disk_spinbox->setValue(olive::CurrentConfig.playback_cache_disk_mb);
+  playback_cache_layout->addWidget(playback_cache_disk_spinbox, 2, 1);
+
+  playback_tab_layout->addWidget(playback_cache_group);
+
+  add_page(playback_tab, tr("Playback"));
 
   // Audio
   QWidget* audio_tab = new QWidget(this);
@@ -892,7 +1231,7 @@ void PreferencesDialog::setup_ui() {
 
   row++;
 
-  tabWidget->addTab(audio_tab, tr("Audio"));
+  add_page(audio_tab, tr("Audio"));
 
   // Shortcuts
   QWidget* shortcut_tab = new QWidget(this);
@@ -933,9 +1272,10 @@ void PreferencesDialog::setup_ui() {
 
   shortcut_layout->addLayout(reset_shortcut_layout);
 
-  tabWidget->addTab(shortcut_tab, tr("Keyboard"));
+  add_page(shortcut_tab, tr("Keyboard"));
 
-  verticalLayout->addWidget(tabWidget);
+  settings_nav->setCurrentRow(0);
+  verticalLayout->addLayout(content_layout, 1);
 
   QDialogButtonBox* buttonBox = new QDialogButtonBox(this);
   buttonBox->setOrientation(Qt::Horizontal);

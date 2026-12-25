@@ -107,6 +107,13 @@ struct Ghost {
   TransitionPtr transition;
 };
 
+namespace olive {
+namespace ui {
+class SmoothScroll;
+class SmoothScalar;
+}
+}
+
 class Timeline : public Panel
 {
   Q_OBJECT
@@ -116,6 +123,8 @@ public:
 
   bool focused();
   void multiply_zoom(double m);
+  void zoom_by(double factor, int anchor_x = -1);
+  void scroll_horizontal_by(int delta);
   void copy(bool del);
   ClipPtr split_clip(ComboAction* ca, bool transitions, int p, long frame);
   ClipPtr split_clip(ComboAction* ca, bool transitions, int p, long frame, long post_in);
@@ -174,6 +183,11 @@ public:
   bool rect_select_proc;
   QRect rect_select_rect;
 
+  // timeline range selection (work area)
+  bool range_selecting;
+  long range_select_start;
+  long range_select_end;
+
   // moving
   bool moving_init;
   bool moving_proc;
@@ -227,6 +241,7 @@ public:
   QPushButton* toolSlideButton;
   QPushButton* toolHandButton;
   QPushButton* toolTransitionButton;
+  QPushButton* toolSelectButton;
   QPushButton* snappingButton;
 
   void scroll_to_frame(long frame);
@@ -283,6 +298,12 @@ private slots:
 private:
   void ChangeTrackHeightUniformly(int diff);
   void set_zoom_value(double v);
+  void apply_zoom_anchored(double v, double anchor_frame, int anchor_x);
+  olive::ui::SmoothScroll* horizontal_scroll_motion_;
+  olive::ui::SmoothScalar* zoom_motion_;
+  double zoom_anchor_frame_;
+  int zoom_anchor_x_;
+  bool applying_zoom_motion_;
   QVector<QPushButton*> tool_buttons;
   void decheck_tool_buttons(QObject* sender);
   void set_tool(int tool);
@@ -299,6 +320,7 @@ private:
   QVector<TimelineTrackHeight> track_heights;
 
   QWidget* timeline_area;
+  class PlaybackCacheBar* cache_bar;
   TimelineWidget* video_area;
   TimelineWidget* audio_area;
   QWidget* editAreas;

@@ -91,8 +91,8 @@ Project::Project(QWidget *parent) :
   toolbar_widget->setObjectName("project_toolbar");
 
   QHBoxLayout* toolbar = new QHBoxLayout(toolbar_widget);
-  toolbar->setMargin(0);
-  toolbar->setSpacing(0);
+  toolbar->setContentsMargins(6, 4, 6, 4);
+  toolbar->setSpacing(4);
 
   QPushButton* toolbar_new = new QPushButton();
   toolbar_new->setIcon(olive::icon::CreateIconFromSVG(QStringLiteral(":/icons/add-button.svg")));
@@ -129,21 +129,27 @@ Project::Project(QWidget *parent) :
   connect(toolbar_search, SIGNAL(textChanged(QString)), &sorter, SLOT(update_search_filter(const QString&)));
   toolbar->addWidget(toolbar_search);
 
-  QPushButton* toolbar_tree_view = new QPushButton();
+  toolbar_tree_view = new QPushButton();
   toolbar_tree_view->setIcon(olive::icon::CreateIconFromSVG(QStringLiteral(":/icons/treeview.svg")));
   toolbar_tree_view->setToolTip(tr("Tree View"));
+  toolbar_tree_view->setCheckable(true);
+  toolbar_tree_view->setAutoExclusive(true);
   connect(toolbar_tree_view, SIGNAL(clicked(bool)), this, SLOT(set_tree_view()));
   toolbar->addWidget(toolbar_tree_view);
 
-  QPushButton* toolbar_icon_view = new QPushButton();
+  toolbar_icon_view = new QPushButton();
   toolbar_icon_view->setIcon(olive::icon::CreateIconFromSVG(QStringLiteral(":/icons/iconview.svg")));
   toolbar_icon_view->setToolTip(tr("Icon View"));
+  toolbar_icon_view->setCheckable(true);
+  toolbar_icon_view->setAutoExclusive(true);
   connect(toolbar_icon_view, SIGNAL(clicked(bool)), this, SLOT(set_icon_view()));
   toolbar->addWidget(toolbar_icon_view);
 
-  QPushButton* toolbar_list_view = new QPushButton();
+  toolbar_list_view = new QPushButton();
   toolbar_list_view->setIcon(olive::icon::CreateIconFromSVG(QStringLiteral(":/icons/listview.svg")));
   toolbar_list_view->setToolTip(tr("List View"));
+  toolbar_list_view->setCheckable(true);
+  toolbar_list_view->setAutoExclusive(true);
   connect(toolbar_list_view, SIGNAL(clicked(bool)), this, SLOT(set_list_view()));
   toolbar->addWidget(toolbar_list_view);
 
@@ -169,11 +175,13 @@ Project::Project(QWidget *parent) :
   icon_view_container_layout->setSpacing(0);
 
   QHBoxLayout* icon_view_controls = new QHBoxLayout();
-  icon_view_controls->setMargin(0);
-  icon_view_controls->setSpacing(0);
+  icon_view_controls->setContentsMargins(4, 4, 6, 4);
+  icon_view_controls->setSpacing(6);
 
   directory_up = new QPushButton();
+  directory_up->setObjectName("projectDirectoryUp");
   directory_up->setIcon(olive::icon::CreateIconFromSVG(QStringLiteral(":/icons/dirup.svg")));
+  directory_up->setFixedSize(26, 26);
   directory_up->setEnabled(false);
   icon_view_controls->addWidget(directory_up);
 
@@ -1338,6 +1346,12 @@ void Project::update_view_type() {
   tree_view->setVisible(olive::CurrentConfig.project_view_type == olive::PROJECT_VIEW_TREE);
   icon_view_container->setVisible(olive::CurrentConfig.project_view_type == olive::PROJECT_VIEW_ICON
                                   || olive::CurrentConfig.project_view_type == olive::PROJECT_VIEW_LIST);
+
+  if (toolbar_tree_view != nullptr) {
+    toolbar_tree_view->setChecked(olive::CurrentConfig.project_view_type == olive::PROJECT_VIEW_TREE);
+    toolbar_icon_view->setChecked(olive::CurrentConfig.project_view_type == olive::PROJECT_VIEW_ICON);
+    toolbar_list_view->setChecked(olive::CurrentConfig.project_view_type == olive::PROJECT_VIEW_LIST);
+  }
 
 
   switch (olive::CurrentConfig.project_view_type) {

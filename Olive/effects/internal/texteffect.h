@@ -22,9 +22,12 @@
 #define TEXTEFFECT_H
 
 #include "effects/effect.h"
+#include "effects/variablefont.h"
 
 #include <QFont>
 #include <QImage>
+
+class VariableAxesField;
 
 class TextEffect : public Effect {
   Q_OBJECT
@@ -59,6 +62,8 @@ private:
   DoubleField* shadow_softness;
   DoubleField* shadow_opacity;
 
+  VariableAxesField* variable_axes;
+  olive::variablefont::Renderer variable_renderer_;
 };
 
 #endif // TEXTEFFECT_H

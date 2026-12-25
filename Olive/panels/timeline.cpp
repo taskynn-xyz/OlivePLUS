@@ -46,6 +46,7 @@
 #include "global/config.h"
 #include "project/clipboard.h"
 #include "ui/timelineheader.h"
+#include "ui/playbackcachebar.h"
 #include "ui/resizablescrollbar.h"
 #include "ui/audiomonitor.h"
 #include "ui/flowlayout.h"
@@ -54,6 +55,7 @@
 #include "undo/undostack.h"
 #include "global/debug.h"
 #include "ui/menu.h"
+#include "ui/smoothmotion.h"
 
 int olive::timeline::kTrackDefaultHeight = 40;
 int olive::timeline::kTrackMinHeight = 30;
@@ -72,6 +74,9 @@ Timeline::Timeline(QWidget *parent) :
   selecting(false),
   rect_select_init(false),
   rect_select_proc(false),
+  range_selecting(false),
+  range_select_start(0),
+  range_select_end(0),
   moving_init(false),
   moving_proc(false),
   move_insert(false),
@@ -87,9 +92,22 @@ Timeline::Timeline(QWidget *parent) :
   transition_tool_close_clip(-1),
   hand_moving(false),
   block_repaints(false),
+  horizontal_scroll_motion_(nullptr),
+  zoom_motion_(nullptr),
+  zoom_anchor_frame_(0.0),
+  zoom_anchor_x_(0),
+  applying_zoom_motion_(false),
   scroll(0)
 {
   setup_ui();
+
+  horizontal_scroll_motion_ = new olive::ui::SmoothScroll(horizontalScrollBar, this);
+  zoom_motion_ = new olive::ui::SmoothScalar(this);
+  connect(zoom_motion_, &olive::ui::SmoothScalar::valueChanged, this, [this](double v) {
+    if (!applying_zoom_motion_) {
+      apply_zoom_anchored(v, zoom_anchor_frame_, zoom_anchor_x_);
+    }
+  });
 
   headers->viewer = panel_sequence_viewer;
 
@@ -98,6 +116,7 @@ Timeline::Timeline(QWidget *parent) :
   audio_area->scrollBar = audioScrollbar;
 
   tool_buttons.append(toolArrowButton);
+  tool_buttons.append(toolSelectButton);
   tool_buttons.append(toolEditButton);
   tool_buttons.append(toolRippleButton);
   tool_buttons.append(toolRazorButton);
@@ -122,6 +141,7 @@ Timeline::~Timeline() {}
 
 void Timeline::Retranslate() {
   toolArrowButton->setToolTip(tr("Pointer Tool") + " (V)");
+  toolSelectButton->setToolTip(tr("Range Select Tool") + " (R)");
   toolEditButton->setToolTip(tr("Edit Tool") + " (X)");
   toolRippleButton->setToolTip(tr("Ripple Tool") + " (B)");
   toolRazorButton->setToolTip(tr("Razor Tool") + " (C)");
@@ -554,6 +574,7 @@ void Timeline::nest() {
 
 void Timeline::update_sequence() {
   bool null_sequence = (olive::ActiveSequence == nullptr);
+  range_selecting = false;
 
   for (int i=0;i<tool_buttons.count();i++) {
     tool_buttons[i]->setEnabled(!null_sequence);
@@ -589,18 +610,23 @@ void Timeline::repaint_timeline() {
       if (olive::CurrentConfig.autoscroll == olive::AUTOSCROLL_PAGE_SCROLL) {
         int playhead_x = getTimelineScreenPointFromFrame(olive::ActiveSequence->playhead);
         if (playhead_x < 0 || playhead_x > (editAreas->width() - videoScrollbar->width())) {
-          horizontalScrollBar->setValue(getScreenPointFromFrame(zoom, olive::ActiveSequence->playhead));
-          draw = false;
+          horizontal_scroll_motion_->ScrollTo(getScreenPointFromFrame(zoom, olive::ActiveSequence->playhead));
         }
       } else if (olive::CurrentConfig.autoscroll == olive::AUTOSCROLL_SMOOTH_SCROLL) {
-        if (center_scroll_to_playhead(horizontalScrollBar, zoom, olive::ActiveSequence->playhead)) {
-          draw = false;
+        const int target_scroll = qMin(horizontalScrollBar->maximum(),
+                                       qMax(0, getScreenPointFromFrame(zoom, olive::ActiveSequence->playhead)
+                                            - (horizontalScrollBar->width() >> 1)));
+        if (target_scroll != horizontalScrollBar->value()
+            && horizontalScrollBar->value() != horizontalScrollBar->minimum()
+            && horizontalScrollBar->value() != horizontalScrollBar->maximum()) {
+          horizontal_scroll_motion_->ScrollTo(target_scroll);
         }
       }
     }
 
     if (draw) {
       headers->update();
+      if (cache_bar != nullptr) cache_bar->update();
       video_area->update();
       audio_area->update();
 
@@ -610,7 +636,10 @@ void Timeline::repaint_timeline() {
       }
     }
 
-    zoom_just_changed = false;
+    // Keep auto-scroll paused while a smooth zoom is still moving the view.
+    if (!(zoom_just_changed && zoom_motion_ != nullptr && zoom_motion_->active())) {
+      zoom_just_changed = false;
+    }
   }
 }
 
@@ -700,9 +729,11 @@ void Timeline::resizeEvent(QResizeEvent *) {
   // resize tool button widget to its contents
   QList<QWidget*> tool_button_children = tool_button_widget->findChildren<QWidget*>();
 
-  int horizontal_spacing = static_cast<FlowLayout*>(tool_button_widget->layout())->horizontalSpacing();
-  int vertical_spacing = static_cast<FlowLayout*>(tool_button_widget->layout())->verticalSpacing();
-  int total_area = tool_button_widget->height();
+  QLayout* tool_layout = tool_button_widget->layout();
+  int horizontal_spacing = static_cast<FlowLayout*>(tool_layout)->horizontalSpacing();
+  int vertical_spacing = static_cast<FlowLayout*>(tool_layout)->verticalSpacing();
+  QMargins tool_margins = tool_layout->contentsMargins();
+  int total_area = tool_button_widget->height() - tool_margins.top() - tool_margins.bottom();
 
   int button_count = tool_button_children.size();
   int button_height = tool_button_children.at(0)->sizeHint().height() + vertical_spacing;
@@ -720,7 +751,9 @@ void Timeline::resizeEvent(QResizeEvent *) {
     cols = button_count;
   }
 
-  tool_button_widget->setFixedWidth((tool_button_children.at(0)->sizeHint().width())*cols + horizontal_spacing*(cols-1) + 1);
+  tool_button_widget->setFixedWidth((tool_button_children.at(0)->sizeHint().width())*cols
+                                    + horizontal_spacing*(cols-1)
+                                    + tool_margins.left() + tool_margins.right());
 }
 
 void Timeline::delete_in_out_internal(bool ripple) {
@@ -840,33 +873,82 @@ void Timeline::delete_selection(QVector<Selection>& selections, bool ripple_dele
   }
 }
 
-void Timeline::set_zoom_value(double v) {
-  // set zoom value
+void Timeline::apply_zoom_anchored(double v, double anchor_frame, int anchor_x) {
   zoom = v;
-
-  // update header zoom to match
   headers->update_zoom(zoom);
 
-  // set flag that zoom has just changed to prevent auto-scrolling since we change the scroll below
+  // prevent auto-scrolling while the zoom below updates the scroll position
   zoom_just_changed = true;
 
-  // set scrollbar to center the playhead
   if (olive::ActiveSequence != nullptr) {
-    // update scrollbar maximum value for new zoom
     set_sb_max();
-
     if (!horizontalScrollBar->is_resizing()) {
-      center_scroll_to_playhead(horizontalScrollBar, zoom, olive::ActiveSequence->playhead);
+      const int target_scroll = qBound(0,
+                                       qRound(anchor_frame * zoom - double(anchor_x)),
+                                       horizontalScrollBar->maximum());
+      horizontalScrollBar->setValue(target_scroll);
     }
   }
 
-  // repaint the timeline for the new zoom/location
   repaint_timeline();
 }
 
-void Timeline::multiply_zoom(double m) {
+void Timeline::set_zoom_value(double v) {
+  const double frame = (olive::ActiveSequence != nullptr)
+      ? double(olive::ActiveSequence->playhead) : 0.0;
+  const int anchor_x = qMax(0, horizontalScrollBar->width()) / 2;
+
+  if (zoom_motion_ != nullptr) {
+    applying_zoom_motion_ = true;
+    zoom_motion_->SnapTo(v);
+    applying_zoom_motion_ = false;
+  }
+
+  apply_zoom_anchored(v, frame, anchor_x);
+}
+
+void Timeline::zoom_by(double factor, int anchor_x) {
+  if (olive::ActiveSequence == nullptr || zoom_motion_ == nullptr
+      || !qIsFinite(factor) || factor <= 0.0) {
+    return;
+  }
+
+  const double base_zoom = zoom_motion_->active() ? zoom_motion_->target() : zoom;
+  const double new_zoom = qBound(0.001, base_zoom * factor, 1000.0);
+  if (qFuzzyCompare(new_zoom, base_zoom)) {
+    return;
+  }
+
   showing_all = false;
-  set_zoom_value(zoom * m);
+
+  const int bar_width = qMax(1, horizontalScrollBar->width());
+  if (olive::ui::ZoomAroundCursor() && anchor_x >= 0) {
+    zoom_anchor_x_ = qBound(0, anchor_x, bar_width - 1);
+    zoom_anchor_frame_ = double(horizontalScrollBar->value() + zoom_anchor_x_) / qMax(0.001, zoom);
+  } else {
+    zoom_anchor_x_ = bar_width / 2;
+    zoom_anchor_frame_ = double(olive::ActiveSequence->playhead);
+  }
+
+  const int duration = olive::ui::SmoothZoomDuration();
+  if (duration <= 0) {
+    applying_zoom_motion_ = true;
+    zoom_motion_->SnapTo(new_zoom);
+    applying_zoom_motion_ = false;
+    apply_zoom_anchored(new_zoom, zoom_anchor_frame_, zoom_anchor_x_);
+  } else {
+    zoom_motion_->SetTarget(new_zoom, duration);
+  }
+}
+
+void Timeline::scroll_horizontal_by(int delta) {
+  if (horizontal_scroll_motion_ != nullptr) {
+    horizontal_scroll_motion_->ScrollBy(delta);
+  }
+}
+
+void Timeline::multiply_zoom(double m) {
+  zoom_by(m, -1);
 }
 
 void Timeline::decheck_tool_buttons(QObject* sender) {
@@ -876,11 +958,11 @@ void Timeline::decheck_tool_buttons(QObject* sender) {
 }
 
 void Timeline::zoom_in() {
-  multiply_zoom(2.0);
+  zoom_by(2.0, -1);
 }
 
 void Timeline::zoom_out() {
-  multiply_zoom(0.5);
+  zoom_by(0.5, -1);
 }
 
 int Timeline::GetTrackHeight(int track) {
@@ -1985,7 +2067,7 @@ void Timeline::setup_ui() {
 
   FlowLayout* tool_buttons_layout = new FlowLayout(tool_button_widget);
   tool_buttons_layout->setSpacing(4);
-  tool_buttons_layout->setMargin(0);
+  tool_buttons_layout->setContentsMargins(6, 6, 6, 6);
 
   toolArrowButton = new QPushButton();
   toolArrowButton->setIcon(olive::icon::CreateIconFromSVG(QStringLiteral(":/icons/arrow.svg")));
@@ -1993,6 +2075,13 @@ void Timeline::setup_ui() {
   toolArrowButton->setProperty("tool", TIMELINE_TOOL_POINTER);
   connect(toolArrowButton, SIGNAL(clicked(bool)), this, SLOT(set_tool()));
   tool_buttons_layout->addWidget(toolArrowButton);
+
+  toolSelectButton = new QPushButton();
+  toolSelectButton->setIcon(olive::icon::CreateIconFromSVG(QStringLiteral(":/icons/range-select.svg")));
+  toolSelectButton->setCheckable(true);
+  toolSelectButton->setProperty("tool", TIMELINE_TOOL_SELECT);
+  connect(toolSelectButton, SIGNAL(clicked(bool)), this, SLOT(set_tool()));
+  tool_buttons_layout->addWidget(toolSelectButton);
 
   toolEditButton = new QPushButton();
   toolEditButton->setIcon(olive::icon::CreateIconFromSVG(QStringLiteral(":/icons/beam.svg")));
@@ -2082,8 +2171,14 @@ void Timeline::setup_ui() {
   timeline_area_layout->setSpacing(0);
   timeline_area_layout->setContentsMargins(0, 0, 0, 0);
 
+  cache_bar = new PlaybackCacheBar();
+  timeline_area_layout->addWidget(cache_bar);
+
   headers = new TimelineHeader();
   timeline_area_layout->addWidget(headers);
+  connect(headers, &TimelineHeader::wheel_zoom, this, [this](double factor, int anchor_x) {
+    zoom_by(factor, anchor_x);
+  });
 
   editAreas = new QWidget();
   QHBoxLayout* editAreaLayout = new QHBoxLayout(editAreas);
@@ -2157,6 +2252,12 @@ void Timeline::set_tool() {
   tool = button->property("tool").toInt();
   creating = false;
   switch (tool) {
+  case TIMELINE_TOOL_SELECT:
+    video_area->unsetCursor();
+    audio_area->unsetCursor();
+    timeline_area->setCursor(Qt::CrossCursor);
+    headers->setCursor(Qt::CrossCursor);
+    break;
   case TIMELINE_TOOL_EDIT:
     timeline_area->setCursor(Qt::IBeamCursor);
     break;
@@ -2168,6 +2269,7 @@ void Timeline::set_tool() {
     break;
   default:
     timeline_area->setCursor(Qt::ArrowCursor);
+    if (headers != nullptr) headers->setCursor(Qt::ArrowCursor);
   }
 }
 

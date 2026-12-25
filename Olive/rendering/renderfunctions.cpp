@@ -29,6 +29,8 @@ extern "C" {
 #include <QDesktopWidget>
 #include <QDebug>
 
+#include <vector>
+
 #ifdef OLIVE_OCIO
 #include <OpenColorIO/OpenColorIO.h>
 namespace OCIO = OCIO_NAMESPACE;
@@ -38,6 +40,7 @@ namespace OCIO = OCIO_NAMESPACE;
 #include "timeline/sequence.h"
 #include "project/media.h"
 #include "effects/effect.h"
+#include "effects/internal/ofxeffect.h"
 #include "project/footage.h"
 #include "effects/transition.h"
 
@@ -314,6 +317,74 @@ GLuint draw_clip(QOpenGLFramebufferObject* fbo, GLuint texture, bool clear) {
   return fbo->texture();
 }
 
+// Runs an OFX (CPU) effect on the clip's current composited texture. The texture is drawn into a
+// temporary framebuffer and read back, the plug-in renders a new frame on the CPU and the result is
+// uploaded into a texture that becomes the new composite_texture.
+static void process_ofx_effect(Clip* c, Effect* e, double timecode, GLuint& composite_texture,
+                               int space_width = 0, int space_height = 0) {
+  OfxEffect* ofx = dynamic_cast<OfxEffect*>(e);
+  if (ofx == nullptr || !ofx->IsValid()) return;
+
+  const int div = qMax(1, c->fbo_divider);
+  int project_width;
+  int project_height;
+  if (space_width > 0 && space_height > 0) {
+    // run in sequence space (after the clip was drawn with its Transform)
+    project_width = space_width;
+    project_height = space_height;
+  } else if (c->IsAdjustmentLayer() && c->sequence != nullptr) {
+    project_width = c->sequence->width;
+    project_height = c->sequence->height;
+  } else {
+    project_width = c->media_width();
+    project_height = c->media_height();
+  }
+  const int width = project_width / div;
+  const int height = project_height / div;
+  if (width <= 0 || height <= 0 || project_width <= 0 || project_height <= 0) return;
+
+  const bool has_input = (composite_texture != 0);
+  if (!has_input && !ofx->CanRenderWithoutInput()) return;
+
+  double fps = (c->sequence != nullptr) ? c->sequence->frame_rate : 30.0;
+  if (fps <= 0.0) fps = 30.0;
+
+  std::vector<unsigned char> in_buf;
+  if (has_input) {
+    in_buf.resize(size_t(width) * size_t(height) * 4);
+
+    QOpenGLFramebufferObject tmp(width, height);
+    tmp.bind();
+    glViewport(0, 0, width, height);
+
+    const GLboolean blend_was_enabled = glIsEnabled(GL_BLEND);
+    if (blend_was_enabled) glDisable(GL_BLEND);
+
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    glBindTexture(GL_TEXTURE_2D, composite_texture);
+    full_blit();
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, in_buf.data());
+
+    tmp.release();
+    if (blend_was_enabled) glEnable(GL_BLEND);
+  }
+
+  std::vector<unsigned char> out_buf(size_t(width) * size_t(height) * 4);
+  if (!ofx->ProcessFrame(timecode, width, height, project_width, project_height, fps,
+                         has_input ? in_buf.data() : nullptr, out_buf.data(), has_input)) {
+    return;
+  }
+
+  if (ofx->UploadOutput(width, height, out_buf.data())) {
+    const GLuint tex = ofx->OutputTextureId();
+    if (tex != 0) composite_texture = tex;
+  }
+}
+
 void process_effect(Clip* c,
                     Effect* e,
                     double timecode,
@@ -323,6 +394,9 @@ void process_effect(Clip* c,
                     bool& texture_failed,
                     int data) {
   if (e->IsEnabled()) {
+    if (e->Flags() & Effect::OfxFlag) {
+      process_ofx_effect(c, e, timecode, composite_texture);
+    }
     if (e->Flags() & Effect::CoordsFlag) {
       e->process_coords(timecode, coords, data);
     }
@@ -371,7 +445,7 @@ GLuint olive::rendering::compose_sequence(ComposeSequenceParams &params) {
   const int div = qMax(1, params.divider);
 
   Sequence* s = params.seq;
-  long playhead = s->playhead;
+  long playhead = (params.playhead >= 0) ? params.playhead : s->playhead;
 
   if (!params.nests.isEmpty()) {
     for (int i=0;i<params.nests.size();i++) {
@@ -680,13 +754,26 @@ GLuint olive::rendering::compose_sequence(ComposeSequenceParams &params) {
           // and nothing is drawn into the sequence.
           const bool is_null_layer = c->IsNullLayer() || c->IsCameraLayer();
 
-          // Plain image effects are deferred until the clip has been drawn with its transform, but
-          // only when the sequence-space pass below can actually run. Nested sequences render into
-          // their own buffer, so there the effects stay in the normal chain.
-          const bool defer_effects = params.nests.isEmpty()
+          // Plain image effects and OFX effects are deferred until the clip has been drawn with
+          // its transform, but only when the sequence-space pass below can actually run. Nested
+          // sequences render into their own buffer, so there the effects stay in the normal chain.
+          const bool defer_base = params.nests.isEmpty()
               && params.backend_buffer2 != 0
-              && params.backend_attachment2 != 0
+              && params.backend_attachment2 != 0;
+          const bool defer_effects = defer_base
               && olive::CurrentRuntimeConfig.shaders_are_enabled;
+          const bool defer_ofx = defer_base;
+
+          bool has_deferred_ofx = false;
+          if (defer_ofx) {
+            for (int j=0;j<c->effects.size();j++) {
+              Effect* e = c->effects.at(j).get();
+              if (e != nullptr && e->IsEnabled() && (e->Flags() & Effect::OfxFlag)) {
+                has_deferred_ofx = true;
+                break;
+              }
+            }
+          }
 
           // run through all of the clip's effects
           for (int j=0;j<c->effects.size();j++) {
@@ -697,6 +784,9 @@ GLuint olive::rendering::compose_sequence(ComposeSequenceParams &params) {
               if (e->IsEnabled() && (e->Flags() & Effect::CoordsFlag)) {
                 e->process_coords(timecode, coords, kTransitionNone);
               }
+            } else if (defer_ofx && (e->Flags() & Effect::OfxFlag)) {
+              // Held back until the clip has been drawn with its Transform / 3D Transform applied,
+              // then overlaid in sequence space (see the post-transform pass below).
             } else if (defer_effects && effect_runs_after_transform(e)) {
               // Held back until the clip has been drawn with its Transform / 3D Transform applied
               // (see the post-transform pass below).
@@ -777,7 +867,7 @@ GLuint olive::rendering::compose_sequence(ComposeSequenceParams &params) {
 
 
 
-          if (textureID > 0 && !is_null_layer) {
+          if ((textureID > 0 || has_deferred_ofx) && !is_null_layer) {
             // set viewport to sequence size
             params.ctx->functions()->glViewport(0, 0, qMax(1, s->width/div), qMax(1, s->height/div));
 
@@ -844,7 +934,7 @@ GLuint olive::rendering::compose_sequence(ComposeSequenceParams &params) {
             GLuint clip_layer_tex = backend_tex_1;
             GLuint clip_layer_buf = back_buffer_1;
 
-            if (defer_effects) {
+            if (defer_effects || defer_ofx) {
               GLuint post_src_tex = backend_tex_1;
               bool write_to_second = true;
 
@@ -855,7 +945,28 @@ GLuint olive::rendering::compose_sequence(ComposeSequenceParams &params) {
               for (int j=0;j<c->effects.size();j++) {
                 Effect* e = c->effects.at(j).get();
 
-                if (!effect_runs_after_transform(e)) {
+                if (e == nullptr || !e->IsEnabled()) {
+                  continue;
+                }
+
+                if (defer_ofx && (e->Flags() & Effect::OfxFlag)) {
+                  // The clip has been drawn with its Transform, so the OFX plug-in runs on that
+                  // sequence-space result and its output is overlaid directly without being
+                  // transformed a second time.
+                  const GLuint ofx_input = (textureID > 0) ? post_src_tex : 0;
+                  GLuint ofx_tex = ofx_input;
+                  process_ofx_effect(c, e, timecode, ofx_tex, s->width, s->height);
+                  if (ofx_tex != 0 && ofx_tex != ofx_input) {
+                    post_src_tex = ofx_tex;
+                    clip_layer_tex = ofx_tex;
+                    clip_layer_buf = 0;
+                  }
+                  // process_ofx_effect() changes the viewport; restore it for the next pass
+                  glViewport(0, 0, qMax(1, s->width/div), qMax(1, s->height/div));
+                  continue;
+                }
+
+                if (!defer_effects || !effect_runs_after_transform(e)) {
                   continue;
                 }
 
@@ -1084,6 +1195,7 @@ void olive::rendering::compose_audio(Viewer* viewer, Sequence* seq, int playback
   params.viewer = viewer;
   params.ctx = nullptr;
   params.seq = seq;
+  params.playhead = -1;
   params.video = false;
   params.gizmos = nullptr;
   params.wait_for_mutexes = wait_for_mutexes;

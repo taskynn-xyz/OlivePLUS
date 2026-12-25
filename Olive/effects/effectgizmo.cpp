@@ -34,12 +34,13 @@ EffectGizmo::EffectGizmo(Effect *parent, int type) :
   x_field_multi2(1.0),
   y_field2(nullptr),
   y_field_multi2(1.0),
+  selected_point(-1),
   type(type),
   cursor(-1)
 {
   Q_ASSERT(parent != nullptr);
 
-  int point_count = (type == GIZMO_TYPE_POLY) ? 4 : 1;
+  int point_count = (type == GIZMO_TYPE_POLY) ? 4 : ((type == GIZMO_TYPE_BEZIER) ? 0 : 1);
   world_pos.resize(point_count);
   screen_pos.resize(point_count);
 

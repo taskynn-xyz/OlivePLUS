@@ -232,6 +232,8 @@ void FocusFilter::zoom_in() {
     panel_footage_viewer->set_zoom(true);
   } else if (focused_panel == panel_sequence_viewer) {
     panel_sequence_viewer->set_zoom(true);
+  } else if (focused_panel == panel_graph_editor) {
+    panel_graph_editor->zoom_in();
   } else {
     panel_timeline->zoom_in();
   }
@@ -245,6 +247,8 @@ void FocusFilter::zoom_out() {
     panel_footage_viewer->set_zoom(false);
   } else if (focused_panel == panel_sequence_viewer) {
     panel_sequence_viewer->set_zoom(false);
+  } else if (focused_panel == panel_graph_editor) {
+    panel_graph_editor->zoom_out();
   } else {
     panel_timeline->zoom_out();
   }

@@ -46,8 +46,6 @@ DemoNotice::DemoNotice(QWidget *parent) :
                             + "</span></p><p>"
                             + tr("OlivePLUS is a fork of Olive, built around motion-graphics centred features: null layers and parenting, a full 3D Transform, motion blur, blend modes, and a large library of motion-graphics effects and generators.")
                             + "</p><p>"
-                            + tr("This software is currently in ALPHA which means it is unstable and very likely to crash, have bugs, and have missing features. We offer no warranty so use at your own risk. Please report any bugs or feature requests at %1").arg("<a href=\"https://olivevideoeditor.org/\"><span style=\" text-decoration: underline; color:#007af4;\">www.olivevideoeditor.org</span></a>")
-                            + "</p><p>"
                             + tr("Thank you for trying OlivePLUS and we hope you enjoy it!")
                             + "</p></body></html>", this);
   text->setWordWrap(true);

@@ -31,6 +31,8 @@ namespace OCIO = OCIO_NAMESPACE;
 #endif
 
 #include "rendering/renderfunctions.h"
+#include "rendering/playbackcache.h"
+#include "global/config.h"
 #include "timeline/sequence.h"
 
 RenderThread::RenderThread() :
@@ -141,11 +143,16 @@ void RenderThread::set_up_ocio()
 }
 
 void RenderThread::paint() {
+    // Keep the frame number fixed for this whole paint. The GUI can move the playhead
+  // while we render, and a cached frame must belong to the frame it was rendered from.
+  const long render_frame = seq->playhead;
+
   // set up compose_sequence() parameters
   ComposeSequenceParams params;
   params.viewer = nullptr;
   params.ctx = ctx;
   params.seq = seq;
+  params.playhead = render_frame;
   params.video = true;
   params.texture_failed = false;
   params.wait_for_mutexes = true;
@@ -180,12 +187,44 @@ void RenderThread::paint() {
   glEnable(GL_TEXTURE_2D);
   glEnable(GL_BLEND);
 
-  olive::rendering::compose_sequence(params);
+  // playback cache: preview renders are always cached and reused when possible
+  const bool use_cache = save_fn.isEmpty() && pixel_buffer == nullptr;
+  QByteArray cached_frame;
+  const bool cache_hit = use_cache
+      && PlaybackCache::instance().Get(seq, render_frame, tex_width, tex_height, divider, &cached_frame);
 
-  // flush changes
-  ctx->functions()->glFinish();
+  if (cache_hit) {
+    // Upload the cached pixels straight into the display texture. Unbind the framebuffer first:
+    // the texture is attached to it, and we only need to fill the texture here.
+    ctx->functions()->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    ctx->functions()->glBindTexture(GL_TEXTURE_2D, params.main_attachment);
+    ctx->functions()->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tex_width, tex_height,
+                                      GL_RGBA, GL_UNSIGNED_BYTE, cached_frame.constData());
+    ctx->functions()->glBindTexture(GL_TEXTURE_2D, 0);
+    // The viewer draws this texture from a different context. Wait until the upload is done,
+    // otherwise the viewer can show a partly updated frame or flicker.
+    ctx->functions()->glFinish();
+    texture_failed = false;
+  } else {
+    olive::rendering::compose_sequence(params);
 
-  texture_failed = params.texture_failed;
+    // flush changes
+    ctx->functions()->glFinish();
+
+    texture_failed = params.texture_failed;
+
+    if (use_cache && !texture_failed) {
+      // store the finished frame for later playback
+      const qint64 frame_bytes = qint64(tex_width) * qint64(tex_height) * 4;
+      if (frame_bytes > 0) {
+        QByteArray frame_data(int(frame_bytes), Qt::Uninitialized);
+        ctx->functions()->glBindFramebuffer(GL_READ_FRAMEBUFFER, params.main_buffer);
+        ctx->functions()->glReadPixels(0, 0, tex_width, tex_height, GL_RGBA, GL_UNSIGNED_BYTE, frame_data.data());
+        ctx->functions()->glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        PlaybackCache::instance().Put(seq, render_frame, tex_width, tex_height, divider, frame_data);
+      }
+    }
+  }
 
   active_mutex.unlock();
 

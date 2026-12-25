@@ -22,6 +22,7 @@
 #define VIEWER_H
 
 #include <QTimer>
+#include <QElapsedTimer>
 #include <QIcon>
 #include <QLabel>
 #include <QPushButton>
@@ -38,6 +39,8 @@
 #include "ui/resizablescrollbar.h"
 
 class QMenu;
+class QWheelEvent;
+namespace olive { namespace ui { class SmoothScroll; class SmoothScalar; } }
 
 bool frame_rate_is_droppable(double rate);
 long timecode_to_frame(const QString& s, int view, double frame_rate);
@@ -66,6 +69,8 @@ public:
   void set_in_point();
   void set_out_point();
   void set_zoom(bool in);
+  void zoom_by(double factor, int anchor_x = -1);
+  void scroll_waveform_from_wheel(QWheelEvent* event);
   void set_panel_name(const QString& n);
   void show_videoaudio_buttons(bool s);
 
@@ -75,7 +80,7 @@ public:
   void pause();
   bool playing;
   long playhead_start;
-  qint64 start_msecs;
+  QElapsedTimer playback_clock_;
   QTimer playback_updater;
 
 
@@ -146,11 +151,21 @@ private:
   bool main_sequence;
   bool created_sequence;
   long cached_end_frame;
+  long cached_end_timecode_frame;
+  double cached_end_timecode_rate;
+  int cached_end_timecode_view;
+  QString cached_end_timecode;
   QString panel_name;
   double minimum_zoom;
   bool playing_in_to_out;
   long last_playhead;
   void set_zoom_value(double d);
+  void apply_waveform_zoom_anchored(double d, double anchor_frame, int anchor_x);
+  olive::ui::SmoothScroll* horizontal_scroll_motion_;
+  olive::ui::SmoothScalar* waveform_zoom_motion_;
+  double waveform_zoom_anchor_frame_;
+  int waveform_zoom_anchor_x_;
+  bool applying_waveform_zoom_;
   void set_sb_max();
   void set_playback_speed(int s);
 

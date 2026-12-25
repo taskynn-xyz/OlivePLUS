@@ -39,6 +39,7 @@ jobs:
             mingw-w64-ucrt-x86_64-qt5-multimedia
             mingw-w64-ucrt-x86_64-qt5-svg
             mingw-w64-ucrt-x86_64-qt5-tools
+            mingw-w64-ucrt-x86_64-freetype
             unzip
             zip
 
@@ -104,7 +105,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config \
             qtbase5-dev qtmultimedia5-dev libqt5svg5-dev libqt5opengl5-dev \
-            qttools5-dev qttools5-dev-tools libgl1-mesa-dev \
+            qttools5-dev qttools5-dev-tools libgl1-mesa-dev libfreetype-dev \
             libavutil-dev libavcodec-dev libavformat-dev libavfilter-dev \
             libswscale-dev libswresample-dev \
             frei0r-plugins-dev
@@ -141,12 +142,12 @@ jobs:
 
       - name: Install dependencies
         run: |
-          brew install qt@5 ffmpeg@4 frei0r pkg-config
+          brew install qt@5 ffmpeg@4 frei0r freetype pkg-config
           brew unlink qt 2>/dev/null || true
 
       - name: Configure
         run: |
-          PREFIXES="$(brew --prefix qt@5);$(brew --prefix ffmpeg@4);$(brew --prefix frei0r)"
+          PREFIXES="$(brew --prefix qt@5);$(brew --prefix ffmpeg@4);$(brew --prefix frei0r);$(brew --prefix freetype)"
           cmake -S Olive -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$PREFIXES" \

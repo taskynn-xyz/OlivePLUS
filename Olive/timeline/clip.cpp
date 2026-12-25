@@ -373,6 +373,25 @@ bool track_is_adjacent_to(int candidate_track, int min_track, int max_track) {
       && (candidate_track == max_track + 1 || candidate_track == min_track - 1);
 }
 
+bool track_is_adjacent_to_selection(const QVector<Clip*>& selected_clips, int candidate_track) {
+  if (candidate_track >= 0) {
+    return false;
+  }
+
+  for (int i=0;i<selected_clips.size();i++) {
+    if (selected_clips.at(i) == nullptr) {
+      continue;
+    }
+    const int selected_track = selected_clips.at(i)->track();
+    if (selected_track < 0
+        && candidate_track != selected_track
+        && (candidate_track == selected_track - 1 || candidate_track == selected_track + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 Clip* Clip::parent()
 {
   return parent_;
@@ -669,10 +688,16 @@ bool Clip::Retrieve()
             memcpy(data_buffer_1, frame->data[0], frame_size);
           }
 
+          int frame_width = frame->width > 0 ? frame->width : cacher.media_width();
+          int frame_height = frame->height > 0 ? frame->height : cacher.media_height();
+          int frame_stride = frame->linesize[0] >= 0 ? (frame->linesize[0] / kRGBAComponentCount) : frame_width;
           e->process_image(get_timecode(this, cacher_frame),
                            using_db_1 ? data_buffer_1 : data_buffer_2,
                            using_db_1 ? data_buffer_2 : data_buffer_1,
-                           frame_size
+                           frame_size,
+                           frame_width,
+                           frame_height,
+                           frame_stride
                            );
 
           using_db_1 = !using_db_1;

@@ -2,6 +2,9 @@
 #define TITLETEFFECT_H
 
 #include "richtexteffect.h"
+#include "effects/variablefont.h"
+
+class VariableAxesField;
 
 /**
  * @brief A text generator for titles, with its formatting in the effect panel
@@ -15,6 +18,7 @@ class TitleEffect : public RichTextEffect {
   Q_OBJECT
 public:
   TitleEffect(Clip* c, const EffectMeta* em);
+  void redraw(double timecode);
 
 protected:
   void PrepareDocument(QTextDocument& doc, double timecode) override;
@@ -25,6 +29,9 @@ private:
   BoolField* bold_field;
   BoolField* italic_field;
   ColorField* color_field;
+
+  VariableAxesField* variable_axes;
+  olive::variablefont::Renderer variable_renderer_;
 };
 
 #endif // TITLETEFFECT_H

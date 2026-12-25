@@ -25,6 +25,7 @@
 #include <QPen>
 #include <QtMath>
 
+#include "global/parallel.h"
 #include "timeline/clip.h"
 #include "timeline/sequence.h"
 
@@ -39,65 +40,79 @@ namespace {
 void blur_rows(const QImage& src, QImage& dst, int radius) {
   const int w = src.width();
   const int h = src.height();
+  if (w <= 0 || h <= 0) return;
   const int window = (radius * 2) + 1;
+  const uchar* src_bits = src.constBits();
+  const int src_bpl = src.bytesPerLine();
+  uchar* dst_bits = dst.bits();
+  const int dst_bpl = dst.bytesPerLine();
 
-  for (int y=0;y<h;y++) {
-    const uchar* in = src.constScanLine(y);
-    uchar* out = dst.scanLine(y);
+  olive::parallel_for(h, [&](int y0, int y1) {
+    for (int y=y0;y<y1;y++) {
+      const uchar* in = src_bits + (y * src_bpl);
+      uchar* out = dst_bits + (y * dst_bpl);
 
-    int sum[4] = { 0, 0, 0, 0 };
-    for (int k=-radius;k<=radius;k++) {
-      const uchar* pixel = in + (qBound(0, k, w-1) * 4);
-      for (int c=0;c<4;c++) {
-        sum[c] += pixel[c];
+      int sum[4] = { 0, 0, 0, 0 };
+      for (int k=-radius;k<=radius;k++) {
+        const uchar* pixel = in + (qBound(0, k, w-1) * 4);
+        for (int c=0;c<4;c++) {
+          sum[c] += pixel[c];
+        }
+      }
+
+      for (int x=0;x<w;x++) {
+        for (int c=0;c<4;c++) {
+          out[(x*4)+c] = uchar(sum[c] / window);
+        }
+
+        const uchar* add = in + (qBound(0, x + radius + 1, w-1) * 4);
+        const uchar* sub = in + (qBound(0, x - radius, w-1) * 4);
+
+        for (int c=0;c<4;c++) {
+          sum[c] += add[c] - sub[c];
+        }
       }
     }
-
-    for (int x=0;x<w;x++) {
-      for (int c=0;c<4;c++) {
-        out[(x*4)+c] = uchar(sum[c] / window);
-      }
-
-      const uchar* add = in + (qBound(0, x + radius + 1, w-1) * 4);
-      const uchar* sub = in + (qBound(0, x - radius, w-1) * 4);
-
-      for (int c=0;c<4;c++) {
-        sum[c] += add[c] - sub[c];
-      }
-    }
-  }
+  });
 }
 
 /// Same as blur_rows() but down the columns
 void blur_columns(const QImage& src, QImage& dst, int radius) {
   const int w = src.width();
   const int h = src.height();
+  if (w <= 0 || h <= 0) return;
   const int window = (radius * 2) + 1;
+  const uchar* src_bits = src.constBits();
+  const int src_bpl = src.bytesPerLine();
+  uchar* dst_bits = dst.bits();
+  const int dst_bpl = dst.bytesPerLine();
 
-  for (int x=0;x<w;x++) {
-    int sum[4] = { 0, 0, 0, 0 };
+  olive::parallel_for(w, [&](int x0, int x1) {
+    for (int x=x0;x<x1;x++) {
+      int sum[4] = { 0, 0, 0, 0 };
 
-    for (int k=-radius;k<=radius;k++) {
-      const uchar* pixel = src.constScanLine(qBound(0, k, h-1)) + (x * 4);
-      for (int c=0;c<4;c++) {
-        sum[c] += pixel[c];
+      for (int k=-radius;k<=radius;k++) {
+        const uchar* pixel = src_bits + (qBound(0, k, h-1) * src_bpl) + (x * 4);
+        for (int c=0;c<4;c++) {
+          sum[c] += pixel[c];
+        }
+      }
+
+      for (int y=0;y<h;y++) {
+        uchar* out = dst_bits + (y * dst_bpl) + (x * 4);
+        for (int c=0;c<4;c++) {
+          out[c] = uchar(sum[c] / window);
+        }
+
+        const uchar* add = src_bits + (qBound(0, y + radius + 1, h-1) * src_bpl) + (x * 4);
+        const uchar* sub = src_bits + (qBound(0, y - radius, h-1) * src_bpl) + (x * 4);
+
+        for (int c=0;c<4;c++) {
+          sum[c] += add[c] - sub[c];
+        }
       }
     }
-
-    for (int y=0;y<h;y++) {
-      uchar* out = dst.scanLine(y) + (x * 4);
-      for (int c=0;c<4;c++) {
-        out[c] = uchar(sum[c] / window);
-      }
-
-      const uchar* add = src.constScanLine(qBound(0, y + radius + 1, h-1)) + (x * 4);
-      const uchar* sub = src.constScanLine(qBound(0, y - radius, h-1)) + (x * 4);
-
-      for (int c=0;c<4;c++) {
-        sum[c] += add[c] - sub[c];
-      }
-    }
-  }
+  });
 }
 
 }

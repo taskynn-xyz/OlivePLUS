@@ -25,6 +25,7 @@
 #include <QWidget>
 #include <QScrollBar>
 #include <QPainter>
+#include <QPixmap>
 #include <QApplication>
 #include <QDesktopWidget>
 
@@ -37,6 +38,7 @@
 
 class Timeline;
 class QLineEdit;
+namespace olive { namespace ui { class SmoothScroll; } }
 
 struct TimelineTrackHeight {
   int index;
@@ -77,6 +79,8 @@ protected:
 private:
   void init_ghosts();
   void update_ghosts(const QPoint& mouse_pos, bool lock_frame);
+  void draw_base_layer(QPainter& p);
+  quint64 compute_base_signature() const;
   bool is_track_visible(int track);
   int getTrackFromScreenPoint(int y);
   int getScreenPointFromTrack(int track);
@@ -104,6 +108,12 @@ private:
   void begin_rename(Clip* clip);
 
   int scroll;
+  olive::ui::SmoothScroll* scroll_motion_;
+
+  // cached clip/track layer, redrawn only when its contents change
+  QPixmap base_cache_;
+  quint64 base_signature_;
+  bool base_cache_valid_;
 
   SetSelectionsCommand* selection_command;
 signals:

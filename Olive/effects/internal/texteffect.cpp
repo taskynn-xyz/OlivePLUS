@@ -43,6 +43,8 @@
 #include "ui/fontcombobox.h"
 #include "ui/blur.h"
 #include "global/config.h"
+#include "effects/fields/variableaxesfield.h"
+#include <QFontInfo>
 
 TextEffect::TextEffect(Clip* c, const EffectMeta* em) :
   Effect(c, em)
@@ -146,6 +148,11 @@ TextEffect::TextEffect(Clip* c, const EffectMeta* em) :
   shadow_opacity->SetDefault(80);
   outline_width->SetDefault(20);
 
+  // Variable font axes. Appended after the existing rows so saved projects still load by row position.
+  EffectRow* variable_axes_row = new EffectRow(this, tr("Variable Axes"), true, false);
+  variable_axes = new VariableAxesField(variable_axes_row, "variableaxes", set_font_combobox);
+  variable_axes->SetColumnSpan(2);
+
   outline_enable(false);
   shadow_enable(false);
 
@@ -157,9 +164,11 @@ TextEffect::TextEffect(Clip* c, const EffectMeta* em) :
 }
 
 void TextEffect::redraw(double timecode) {
-  if (size_val->GetDoubleAt(timecode) <= 0) {
+  const double requested_size = size_val->GetDoubleAt(timecode);
+  if (!qIsFinite(requested_size) || requested_size <= 0.0) {
     return;
   }
+  const double size_value = qMin(requested_size, 4096.0);
 
   QColor bkg = set_color_button->GetColorAt(timecode);
   bkg.setAlpha(0);
@@ -167,16 +176,36 @@ void TextEffect::redraw(double timecode) {
 
   QPainter p(&img);
   p.setRenderHint(QPainter::Antialiasing);
-  int padding = qRound(padding_field->GetDoubleAt(timecode));
+  const double padding_value = padding_field->GetDoubleAt(timecode);
+  const int padding = qIsFinite(padding_value)
+      ? qBound(-100000, qRound(padding_value), 100000) : 0;
   int width = img.width() - padding * 2;
   int height = img.height() - padding * 2;
 
   // set font
+  const QString family = set_font_combobox->GetFontAt(timecode);
   font.setStyleHint(QFont::Helvetica, QFont::PreferAntialias);
-  font.setFamily(set_font_combobox->GetFontAt(timecode));
-  font.setPointSize(qRound(size_val->GetDoubleAt(timecode)));
+  font.setFamily(family);
+  font.setPointSize(qRound(size_value));
   p.setFont(font);
   QFontMetrics fm(font);
+
+  // Use FreeType outlines when the selected variable font has non-default axis values. Qt 5's
+  // public API cannot apply variation axes, so its normal text path cannot show them.
+  bool use_variable_font = false;
+  if (variable_axes->HasVariationAt(timecode)) {
+    const double pixel_size = qBound(1, QFontInfo(font).pixelSize(), 16384);
+    if (variable_renderer_.Load(family, pixel_size, variable_axes->GetAxisValuesAt(timecode))) {
+      use_variable_font = true;
+    }
+  }
+
+  auto measure_text = [&](const QString& s) -> double {
+    return use_variable_font ? variable_renderer_.Advance(s) : double(fm.width(s));
+  };
+  const double line_height = use_variable_font ? variable_renderer_.Height() : double(fm.height());
+  const double line_ascent = use_variable_font ? variable_renderer_.Ascent() : double(fm.ascent());
+  const double line_descent = use_variable_font ? variable_renderer_.Descent() : double(fm.descent());
 
   QStringList lines = text_val->GetStringAt(timecode).split('\n');
 
@@ -184,11 +213,11 @@ void TextEffect::redraw(double timecode) {
   if (word_wrap_field->GetBoolAt(timecode)) {
     for (int i=0;i<lines.size();i++) {
       QString s(lines.at(i));
-      if (fm.width(s) > width) {
+      if (measure_text(s) > width) {
         int last_space_index = 0;
         for (int j=0;j<s.length();j++) {
           if (s.at(j) == ' ') {
-            if (fm.width(s.left(j)) > width) {
+            if (measure_text(s.left(j)) > width) {
               break;
             } else {
               last_space_index = j;
@@ -205,68 +234,92 @@ void TextEffect::redraw(double timecode) {
 
   QPainterPath path;
 
-  int text_height = fm.height()*lines.size();
+  double text_height = line_height * lines.size();
 
   for (int i=0;i<lines.size();i++) {
-    int text_x, text_y;
+    double text_x, text_y;
 
     switch (halign_field->GetValueAt(timecode).toInt()) {
     case Qt::AlignLeft: text_x = 0; break;
-    case Qt::AlignRight: text_x = width - fm.width(lines.at(i)); break;
+    case Qt::AlignRight: text_x = width - measure_text(lines.at(i)); break;
     case Qt::AlignJustify:
       // add spaces until the string is too big
       text_x = 0;
-      while (fm.width(lines.at(i)) < width) {
-        bool space = false;
-        QString spaced(lines.at(i));
-        for (int i=0;i<spaced.length();i++) {
-          if (spaced.at(i) == ' ') {
-            // insert a space
-            spaced.insert(i, ' ');
-            space = true;
+      {
+        double current_width = measure_text(lines.at(i));
+        if (width > 0 && qIsFinite(current_width) && current_width > 0.0) {
+          int iterations = 0;
+          while (current_width < width && iterations < 10000) {
+            bool space = false;
+            QString spaced(lines.at(i));
+            for (int j = 0; j < spaced.length(); j++) {
+              if (spaced.at(j) == ' ') {
+                // insert a space
+                spaced.insert(j, ' ');
+                space = true;
 
-            // scan to next non-space
-            while (i < spaced.length() && spaced.at(i) == ' ') i++;
+                // scan to next non-space
+                while (j < spaced.length() && spaced.at(j) == ' ') j++;
+              }
+            }
+            if (!space) {
+              break;
+            }
+            const double spaced_width = measure_text(spaced);
+            if (!qIsFinite(spaced_width) || spaced_width > width
+                || spaced_width <= current_width) {
+              break;
+            }
+            lines[i] = spaced;
+            current_width = spaced_width;
+            iterations++;
           }
-        }
-        if (fm.width(spaced) > width || !space) {
-          break;
-        } else {
-          lines[i] = spaced;
         }
       }
       break;
     case Qt::AlignHCenter:
     default:
-      text_x = (width/2) - (fm.width(lines.at(i))/2);
+      text_x = (width/2) - (measure_text(lines.at(i))/2);
       break;
     }
 
     switch (valign_field->GetValueAt(timecode).toInt()) {
     case Qt::AlignTop:
-      text_y = (fm.height()*i)+fm.ascent();
+      text_y = (line_height*i) + line_ascent;
       break;
     case Qt::AlignBottom:
-      text_y = (height - text_height - fm.descent()) + (fm.height()*(i+1));
+      text_y = (height - text_height - line_descent) + (line_height*(i+1));
       break;
     case Qt::AlignVCenter:
     default:
-      text_y = ((height/2) - (text_height/2) - fm.descent()) + (fm.height()*(i+1));
+      text_y = ((height/2) - (text_height/2) - line_descent) + (line_height*(i+1));
       break;
     }
 
-    path.addText(text_x, text_y, font, lines.at(i));
+    if (use_variable_font) {
+      path.addPath(variable_renderer_.PathForText(lines.at(i), text_x, text_y));
+    } else {
+      path.addText(text_x, text_y, font, lines.at(i));
+    }
   }
 
-  path.translate(position_x->GetDoubleAt(timecode) + padding, position_y->GetDoubleAt(timecode) + padding);
+  const double pos_x = position_x->GetDoubleAt(timecode);
+  const double pos_y = position_y->GetDoubleAt(timecode);
+  path.translate((qIsFinite(pos_x) ? pos_x : 0.0) + padding,
+                 (qIsFinite(pos_y) ? pos_y : 0.0) + padding);
 
   // draw software shadow
   if (shadow_bool->GetBoolAt(timecode)) {
     p.setPen(Qt::NoPen);
 
     // calculate offset using distance and angle
-    double angle = shadow_angle->GetDoubleAt(timecode) * M_PI / 180.0;
-    double distance = qFloor(shadow_distance->GetDoubleAt(timecode));
+    const double angle_value = shadow_angle->GetDoubleAt(timecode);
+    const double angle = (qIsFinite(angle_value) ? angle_value : 0.0) * M_PI / 180.0;
+    const double distance_value = shadow_distance->GetDoubleAt(timecode);
+    const int max_dimension = qMax(1, qMax(img.width(), img.height()));
+    const double distance = qIsFinite(distance_value)
+        ? double(qFloor(qBound(-double(max_dimension), distance_value, double(max_dimension))))
+        : 0.0;
     int shadow_x_offset = qRound(qCos(angle) * distance);
     int shadow_y_offset = qRound(qSin(angle) * distance);
 
@@ -277,16 +330,24 @@ void TextEffect::redraw(double timecode) {
     col.setAlpha(0);
     img.fill(col);
 
-    col.setAlphaF(shadow_opacity->GetDoubleAt(timecode)*0.01);
+    const double opacity_value = shadow_opacity->GetDoubleAt(timecode);
+    col.setAlphaF(qBound(0.0, (qIsFinite(opacity_value) ? opacity_value : 0.0) * 0.01, 1.0));
     p.setBrush(col);
     p.drawPath(shadow_path);
 
-    int blurSoftness = qFloor(shadow_softness->GetDoubleAt(timecode));
+    const double softness_value = shadow_softness->GetDoubleAt(timecode);
+    const int blurSoftness = qIsFinite(softness_value)
+        ? qBound(0, qFloor(qBound(0.0, softness_value, double(max_dimension))), max_dimension)
+        : 0;
     if (blurSoftness > 0) olive::ui::blur(img, img.rect(), blurSoftness, true);
   }
 
   // draw outline
-  int outline_width_val = qCeil(outline_width->GetDoubleAt(timecode));
+  const double outline_value = outline_width->GetDoubleAt(timecode);
+  const int max_outline = qMax(1, qMax(img.width(), img.height())) * 2;
+  int outline_width_val = qIsFinite(outline_value)
+      ? qBound(0, qCeil(qBound(0.0, outline_value, double(max_outline))), max_outline)
+      : 0;
   if (outline_bool->GetBoolAt(timecode) && outline_width_val > 0) {
     QPen outline(outline_color->GetColorAt(timecode));
     outline.setWidth(outline_width_val);

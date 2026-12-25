@@ -85,26 +85,9 @@ ClipPropertiesDialog::ClipPropertiesDialog(QWidget *parent, QVector<Clip *> clip
   // fill the parent list with this sequence's null layers
   parent_field_->addItem(tr("(None)"), -1);
 
-  // parent choices are limited to the layers directly above and below the edited clips, which is
-  // where a rig sits in the timeline. An existing parent stays in the list wherever it is, so
-  // opening the dialog never silently drops the link.
-  int parent_track_min = 0;
-  int parent_track_max = 0;
-  bool have_parent_track = false;
-  for (int i=0;i<clips_.size();i++) {
-    const int clip_track = clips_.at(i)->track();
-    if (clip_track >= 0) {
-      continue;
-    }
-    if (!have_parent_track) {
-      parent_track_min = parent_track_max = clip_track;
-      have_parent_track = true;
-    } else {
-      parent_track_min = qMin(parent_track_min, clip_track);
-      parent_track_max = qMax(parent_track_max, clip_track);
-    }
-  }
-
+  // parent choices are limited to the layers directly above and below each edited clip's own
+  // track. An existing parent stays in the list wherever it is, so opening the dialog never
+  // silently drops the link.
   if (first_clip->sequence != nullptr) {
     for (int i=0;i<first_clip->sequence->clips.size();i++) {
       Clip* candidate = first_clip->sequence->clips.at(i).get();
@@ -115,7 +98,7 @@ ClipPropertiesDialog::ClipPropertiesDialog(QWidget *parent, QVector<Clip *> clip
       }
 
       if (candidate != first_clip->parent()
-          && !track_is_adjacent_to(candidate->track(), parent_track_min, parent_track_max)) {
+          && !track_is_adjacent_to_selection(clips_, candidate->track())) {
         continue;
       }
 

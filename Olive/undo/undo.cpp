@@ -20,6 +20,7 @@
 
 #include "undo.h"
 
+#include <QMutexLocker>
 #include <QTreeWidgetItem>
 #include <QMessageBox>
 #include <QCheckBox>
@@ -635,10 +636,12 @@ KeyframeDelete::KeyframeDelete(EffectField *ifield, int iindex) :
 }
 
 void KeyframeDelete::doUndo() {
+  QMutexLocker locker(&field->value_mutex_);
   field->keyframes.insert(index, deleted_key);
 }
 
 void KeyframeDelete::doRedo() {
+  QMutexLocker locker(&field->value_mutex_);
   deleted_key = field->keyframes.at(index);
   field->keyframes.removeAt(index);
 }
@@ -1052,19 +1055,31 @@ void SetDouble::doRedo() {
   *p = newval;
 }
 
-SetQVariant::SetQVariant(QVariant *itarget, const QVariant &iold, const QVariant &inew) :
+SetQVariant::SetQVariant(QVariant *itarget, const QVariant &iold, const QVariant &inew,
+                         EffectField *ifield) :
   target(itarget),
   old_val(iold),
-  new_val(inew)
+  new_val(inew),
+  field(ifield)
 {
 }
 
 void SetQVariant::doUndo() {
-  *target = old_val;
+  if (field != nullptr) {
+    QMutexLocker locker(&field->value_mutex_);
+    *target = old_val;
+  } else {
+    *target = old_val;
+  }
 }
 
 void SetQVariant::doRedo() {
-  *target = new_val;
+  if (field != nullptr) {
+    QMutexLocker locker(&field->value_mutex_);
+    *target = new_val;
+  } else {
+    *target = new_val;
+  }
 }
 
 SetLong::SetLong(long *pointer, long old_value, long new_value) {
@@ -1085,17 +1100,20 @@ void SetLong::doRedo() {
 KeyframeAdd::KeyframeAdd(EffectField *ifield, int ii) :
   field(ifield),
   index(ii),
-  key(ifield->keyframes.at(ii)),
   done(true)
 {
+  QMutexLocker locker(&ifield->value_mutex_);
+  key = ifield->keyframes.at(ii);
 }
 
 void KeyframeAdd::doUndo() {
+  QMutexLocker locker(&field->value_mutex_);
   field->keyframes.removeAt(index);
   done = false;
 }
 
 void KeyframeAdd::doRedo() {
+  QMutexLocker locker(&field->value_mutex_);
   if (!done) {
     field->keyframes.insert(index, key);
     done = true;
@@ -1195,18 +1213,21 @@ KeyframeDataChange::KeyframeDataChange(EffectField *field) :
   field_(field),
   done_(true)
 {
+  QMutexLocker locker(&field_->value_mutex_);
   old_keys_ = field_->keyframes;
   old_persistent_data_ = field_->persistent_data_;
 }
 
 void KeyframeDataChange::SetNewKeyframes()
 {
+  QMutexLocker locker(&field_->value_mutex_);
   new_keys_ = field_->keyframes;
   new_persistent_data_ = field_->persistent_data_;
 }
 
 void KeyframeDataChange::doUndo()
 {
+  QMutexLocker locker(&field_->value_mutex_);
   field_->keyframes = old_keys_;
   field_->persistent_data_ = old_persistent_data_;
   done_ = false;
@@ -1214,6 +1235,7 @@ void KeyframeDataChange::doUndo()
 
 void KeyframeDataChange::doRedo()
 {
+  QMutexLocker locker(&field_->value_mutex_);
   if (!done_) {
     field_->keyframes = new_keys_;
     field_->persistent_data_ = new_persistent_data_;

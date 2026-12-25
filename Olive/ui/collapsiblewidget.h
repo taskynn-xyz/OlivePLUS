@@ -23,6 +23,7 @@
 
 #include <QWidget>
 #include <QLabel>
+#include <QPointer>
 #include <QCheckBox>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
@@ -38,9 +39,15 @@ public:
 protected:
   void mousePressEvent(QMouseEvent* event);
   void paintEvent(QPaintEvent *event);
+  void enterEvent(QEvent* event);
+  void leaveEvent(QEvent* event);
+private:
+  bool hovered_;
 signals:
   void select(bool, bool);
 };
+
+class QVariantAnimation;
 
 class CollapsibleWidget : public QWidget
 {
@@ -54,12 +61,15 @@ public:
   bool IsExpanded();
   void SetExpanded(bool s);
   bool IsSelected();
+  void SetCheckVisible(bool visible);
 protected:
   QCheckBox* enabled_check;
   CollapsibleWidgetHeader* title_bar;
   QWidget* contents;
 private:
   bool selected;
+  bool expanded_;
+  QPointer<QVariantAnimation> collapse_animation_;
   QLabel* header;
   QVBoxLayout* layout;
   QPushButton* collapse_button;

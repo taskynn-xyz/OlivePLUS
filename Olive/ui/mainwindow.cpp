@@ -42,6 +42,7 @@
 #include "project/projectelements.h"
 #include "timeline/clip.h"
 #include "global/config.h"
+#include "rendering/playbackcache.h"
 #include "global/path.h"
 #include "global/debug.h"
 #include "project/proxygenerator.h"
@@ -56,6 +57,7 @@
 #include "ui/focusfilter.h"
 #include "panels/panels.h"
 #include "dialogs/debugdialog.h"
+#include "dialogs/prerenderdialog.h"
 #include "rendering/audio.h"
 #include "rendering/renderfunctions.h"
 #include "undo/undostack.h"
@@ -183,6 +185,7 @@ void MainWindow::setup_layout(bool reset) {
 
 MainWindow::MainWindow(QWidget *parent) :
   QMainWindow(parent),
+  prerender_dialog_(nullptr),
   first_show(true)
 {
   olive::cursor::Initialize();
@@ -385,7 +388,7 @@ void MainWindow::save_shortcuts(const QString& fn) {
 bool MainWindow::load_css_from_file(const QString &fn) {
   QFile css_file(fn);
   if (css_file.exists() && css_file.open(QFile::ReadOnly)) {
-    setStyleSheet(css_file.readAll());
+    qApp->setStyleSheet(css_file.readAll());
     css_file.close();
     return true;
   }
@@ -398,7 +401,7 @@ void MainWindow::Restyle()
   if (!olive::styling::UseNativeUI()) {
     qApp->setStyle(QStyleFactory::create("Fusion"));
 
-    // Set up whether to load custom CSS or default CSS+palette
+    // Set up whether to load custom CSS or the built-in theme
     if (!olive::CurrentConfig.css_path.isEmpty()
         && load_css_from_file(olive::CurrentConfig.css_path)) {
 
@@ -406,68 +409,12 @@ void MainWindow::Restyle()
 
     } else {
 
-      // set default palette
-      QPalette palette;
+      const olive::styling::Theme theme = olive::styling::CurrentTheme();
 
-      if (olive::CurrentConfig.style == olive::styling::kOliveDefaultLight) {
-
-        palette.setColor(QPalette::Window, QColor(208, 208, 208));
-        palette.setColor(QPalette::WindowText, Qt::black);
-        palette.setColor(QPalette::Base, QColor(240, 240, 240));
-        palette.setColor(QPalette::AlternateBase, QColor(208, 208, 208));
-        palette.setColor(QPalette::ToolTipBase, QColor(255, 255, 255));
-        palette.setColor(QPalette::ToolTipText, Qt::black);
-        palette.setColor(QPalette::Text, Qt::black);
-        palette.setColor(QPalette::Button, QColor(208, 208, 208));
-        palette.setColor(QPalette::ButtonText, Qt::black);
-        palette.setColor(QPalette::BrightText, Qt::red);
-        palette.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(208, 208, 208));
-        palette.setColor(QPalette::Link, QColor(42, 130, 218));
-        palette.setColor(QPalette::Highlight, QColor(42, 130, 218));
-        palette.setColor(QPalette::HighlightedText, Qt::white);
-
-        /* Olive Mid
-        palette.setColor(QPalette::Window, QColor(128, 128, 128));
-        palette.setColor(QPalette::WindowText, Qt::black);
-        palette.setColor(QPalette::Base, QColor(192, 192, 192));
-        palette.setColor(QPalette::AlternateBase, QColor(128, 128, 128));
-        palette.setColor(QPalette::ToolTipBase, QColor(192, 192, 192));
-        palette.setColor(QPalette::ToolTipText, Qt::black);
-        palette.setColor(QPalette::Text, Qt::black);
-        palette.setColor(QPalette::Button, QColor(128, 128, 128));
-        palette.setColor(QPalette::ButtonText, Qt::black);
-        palette.setColor(QPalette::BrightText, Qt::red);
-        palette.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(128, 128, 128));
-        palette.setColor(QPalette::Link, QColor(42, 130, 218));
-        palette.setColor(QPalette::Highlight, QColor(42, 130, 218));
-        palette.setColor(QPalette::HighlightedText, Qt::black);
-        */
-
-      } else {
-
-        palette.setColor(QPalette::Window, QColor(53,53,53));
-        palette.setColor(QPalette::WindowText, Qt::white);
-        palette.setColor(QPalette::Base, QColor(25,25,25));
-        palette.setColor(QPalette::AlternateBase, QColor(53,53,53));
-        palette.setColor(QPalette::ToolTipBase, QColor(25,25,25));
-        palette.setColor(QPalette::ToolTipText, Qt::white);
-        palette.setColor(QPalette::Text, Qt::white);
-        palette.setColor(QPalette::Button, QColor(53,53,53));
-        palette.setColor(QPalette::ButtonText, Qt::white);
-        palette.setColor(QPalette::BrightText, Qt::red);
-        palette.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(128, 128, 128));
-        palette.setColor(QPalette::Link, QColor(42, 130, 218));
-        palette.setColor(QPalette::Highlight, QColor(42, 130, 218));
-        palette.setColor(QPalette::HighlightedText, Qt::white);
-
-      }
-
-      qApp->setPalette(palette);
-
-      // Fluent-style sheet (flat rounded controls, accent colour, slim scrollbars) applied to the
-      // whole window so every panel and dialog inherits it.
-      setStyleSheet(olive::styling::GetFluentStyleSheet(
-                      olive::CurrentConfig.style != olive::styling::kOliveDefaultLight));
+      // The palette and stylesheet are set on the application so floating panels, dialogs
+      // and menus all follow the active theme.
+      qApp->setPalette(olive::styling::GetPalette(theme));
+      qApp->setStyleSheet(olive::styling::GetStyleSheet(theme));
 
     }
   }
@@ -481,7 +428,7 @@ void MainWindow::editMenu_About_To_Be_Shown() {
 void MainWindow::setup_menus() {
   QMenuBar* menuBar = new QMenuBar(this);
 
-  if (olive::CurrentConfig.use_native_menu_styling) {
+  if (olive::CurrentConfig.use_native_menu_styling && olive::styling::UseNativeUI()) {
     OliveGlobal::SetNativeStyling(menuBar);
   }
 
@@ -672,6 +619,10 @@ void MainWindow::setup_menus() {
   loop_action_->setCheckable(true);
   loop_action_->setData(reinterpret_cast<quintptr>(&olive::CurrentConfig.loop));
 
+  playback_menu->addSeparator();
+
+  prerender_action_ = MenuHelper::create_menu_action(playback_menu, "prerender", this, SLOT(open_prerender_dialog()), QKeySequence("Ctrl+Shift+R"));
+
   playback_quality_menu = MenuHelper::create_submenu(playback_menu);
 
   playback_quality_group = new QActionGroup(this);
@@ -737,6 +688,11 @@ void MainWindow::setup_menus() {
   pointer_tool_action->setData(reinterpret_cast<quintptr>(panel_timeline->toolArrowButton));
   tools_group->addAction(pointer_tool_action);
 
+  range_tool_action = MenuHelper::create_menu_action(tools_menu, "rangetool", &olive::MenuHelper, SLOT(menu_click_button()), QKeySequence("R"));
+  range_tool_action->setCheckable(true);
+  range_tool_action->setData(reinterpret_cast<quintptr>(panel_timeline->toolSelectButton));
+  tools_group->addAction(range_tool_action);
+
   edit_tool_action = MenuHelper::create_menu_action(tools_menu, "edittool", &olive::MenuHelper, SLOT(menu_click_button()), QKeySequence("X"));
   edit_tool_action->setCheckable(true);
   edit_tool_action->setData(reinterpret_cast<quintptr>(panel_timeline->toolEditButton));
@@ -801,13 +757,37 @@ void MainWindow::setup_menus() {
   smooth_autoscroll->setCheckable(true);
   autoscroll_group->addAction(smooth_autoscroll);
 
-  tools_menu->addSeparator();
-
-  preferences_action_ = MenuHelper::create_menu_action(tools_menu, "prefs", olive::Global.get(), SLOT(open_preferences()), QKeySequence("Ctrl+,"));
-
 #ifdef QT_DEBUG
+  tools_menu->addSeparator();
   clear_undo_action_ = MenuHelper::create_menu_action(tools_menu, "clearundo", olive::Global.get(), SLOT(clear_undo_stack()));
 #endif
+
+  // INITIALIZE SETTINGS MENU
+
+  settings_menu = MenuHelper::create_submenu(menuBar, this, SLOT(settingsMenu_About_To_Be_Shown()));
+  settings_menu->setToolTipsVisible(true);
+
+  preferences_action_ = MenuHelper::create_menu_action(settings_menu, "prefs", olive::Global.get(), SLOT(open_preferences()), QKeySequence("Ctrl+,"));
+
+  settings_menu->addSeparator();
+
+  theme_menu = MenuHelper::create_submenu(settings_menu);
+
+  QActionGroup* theme_group = new QActionGroup(this);
+  theme_actions.clear();
+
+  const QVector<olive::styling::Style> colorways = olive::styling::ColorwayStyles();
+  for (int i=0;i<colorways.size();i++) {
+    const olive::styling::Style style = colorways.at(i);
+    const olive::styling::Theme theme = olive::styling::GetTheme(style);
+    const QByteArray id = QString("theme%1").arg(int(style)).toUtf8();
+    QAction* theme_action = MenuHelper::create_menu_action(theme_menu, id.constData(), this, SLOT(set_theme_action()));
+    theme_action->setText(QString("%1 (%2)").arg(theme.name, theme.dark ? tr("Dark") : tr("Light")));
+    theme_action->setCheckable(true);
+    theme_action->setData(int(style));
+    theme_group->addAction(theme_action);
+    theme_actions.append(theme_action);
+  }
 
   // INITIALIZE HELP MENU
 
@@ -897,6 +877,7 @@ void MainWindow::Retranslate()
   shuttle_right_->setText(tr("Shuttle Right"));
 
   loop_action_->setText(tr("Loop"));
+  prerender_action_->setText(tr("Prerender..."));
 
   playback_quality_menu->setTitle(tr("Playback Quality"));
   playback_quality_actions.at(0)->setText(tr("Full"));
@@ -921,6 +902,7 @@ void MainWindow::Retranslate()
   tools_menu->setTitle(tr("&Tools"));
 
   pointer_tool_action->setText(tr("Pointer Tool"));
+  range_tool_action->setText(tr("Range Select Tool"));
   edit_tool_action->setText(tr("Edit Tool"));
   ripple_tool_action->setText(tr("Ripple Tool"));
   razor_tool_action->setText(tr("Razor Tool"));
@@ -935,7 +917,9 @@ void MainWindow::Retranslate()
   page_autoscroll->setText(tr("Page Auto-Scroll"));
   smooth_autoscroll->setText(tr("Smooth Auto-Scroll"));
 
-  preferences_action_->setText(tr("Preferences"));
+  settings_menu->setTitle(tr("&Settings"));
+  preferences_action_->setText(tr("Preferences..."));
+  theme_menu->setTitle(tr("Colorway"));
 #ifdef QT_DEBUG
   clear_undo_action_->setText(tr("Clear Undo"));
 #endif
@@ -969,7 +953,10 @@ void MainWindow::updateTitle() {
 
 void MainWindow::closeEvent(QCloseEvent *e) {
   if (olive::Global->can_close_project()) {
-    // stop proxy generator thread
+    // stop background prerender and proxy generator threads
+    if (prerender_dialog_ != nullptr) {
+      prerender_dialog_->stop_and_wait();
+    }
     olive::proxy_generator.cancel();
 
     panel_graph_editor->set_row(nullptr);
@@ -1141,6 +1128,18 @@ void MainWindow::playbackMenu_About_To_Be_Shown() {
   }
 }
 
+void MainWindow::open_prerender_dialog() {
+  if (panel_sequence_viewer == nullptr || panel_sequence_viewer->seq == nullptr) {
+    return;
+  }
+  if (prerender_dialog_ == nullptr) {
+    prerender_dialog_ = new PrerenderDialog(this);
+  }
+  prerender_dialog_->show();
+  prerender_dialog_->raise();
+  prerender_dialog_->activateWindow();
+}
+
 void MainWindow::set_playback_quality() {
   const QVariant& data = static_cast<QAction*>(sender())->data();
   if (!data.isNull()) {
@@ -1150,6 +1149,9 @@ void MainWindow::set_playback_quality() {
 
 void MainWindow::set_playback_quality_to(int divider) {
   olive::CurrentConfig.playback_quality = qMax(1, divider);
+
+  // cached frames are at the old preview size
+  PlaybackCache::instance().Invalidate();
 
   // the viewer toolbars show the current quality, and the menu items should agree with them
   panel_sequence_viewer->update_preview_quality_button();
@@ -1196,8 +1198,39 @@ void MainWindow::viewMenu_About_To_Be_Shown() {
   show_all->setChecked(panel_timeline->showing_all);
 }
 
+void MainWindow::settingsMenu_About_To_Be_Shown() {
+  for (int i=0;i<theme_actions.size();i++) {
+    QAction* action = theme_actions.at(i);
+    action->setChecked(action->data().toInt() == int(olive::CurrentConfig.style));
+  }
+}
+
+void MainWindow::set_theme_action() {
+  QAction* action = qobject_cast<QAction*>(sender());
+  if (action == nullptr) return;
+
+  bool ok = false;
+  const int style_id = action->data().toInt(&ok);
+  if (!ok) return;
+
+  const olive::styling::Style style = static_cast<olive::styling::Style>(style_id);
+  if (olive::CurrentConfig.style == style) return;
+
+  olive::CurrentConfig.style = style;
+  Restyle();
+
+  // Custom painted panels read the active theme when they paint.
+  if (panel_timeline != nullptr) panel_timeline->repaint_timeline();
+  if (panel_effect_controls != nullptr) panel_effect_controls->update_keyframes();
+  if (panel_graph_editor != nullptr) panel_graph_editor->update_panel();
+  if (panel_sequence_viewer != nullptr) panel_sequence_viewer->update();
+  if (panel_footage_viewer != nullptr) panel_footage_viewer->update();
+  update();
+}
+
 void MainWindow::toolMenu_About_To_Be_Shown() {
   olive::MenuHelper.set_button_action_checked(pointer_tool_action);
+  olive::MenuHelper.set_button_action_checked(range_tool_action);
   olive::MenuHelper.set_button_action_checked(edit_tool_action);
   olive::MenuHelper.set_button_action_checked(ripple_tool_action);
   olive::MenuHelper.set_button_action_checked(razor_tool_action);

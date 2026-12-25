@@ -64,6 +64,7 @@ public:
 
   void frame_update();
   RenderThread* get_renderer();
+  QOpenGLContext* get_share_context();
   void set_scroll(double x, double y);
 public slots:
   void set_waveform_scroll(int s);
@@ -91,6 +92,8 @@ private:
   ViewerWindow* window;
   double x_scroll;
   double y_scroll;
+  GLuint mipmap_texture_;
+  bool mipmap_valid_;
 private slots:
   void context_destroy();
   void retry();

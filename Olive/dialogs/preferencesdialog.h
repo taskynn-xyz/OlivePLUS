@@ -35,8 +35,10 @@
 #include <QSpinBox>
 
 #include "timeline/sequence.h"
+#include "ui/styling.h"
 
 class KeySequenceEditor;
+class ThemePreviewWidget;
 
 /**
  * @brief The PreferencesDialog class
@@ -63,6 +65,16 @@ private slots:
    * @brief Override of accept to save preferences to Config.
    */
   virtual void accept() override;
+
+  /**
+   * @brief Restore the theme preview and close the dialog
+   */
+  virtual void reject() override;
+
+  /**
+   * @brief Update the colorway preview when the theme picker changes
+   */
+  void theme_selection_changed();
 
   /**
    * @brief Reset all selected shortcuts in keyboard_tree to their defaults
@@ -209,9 +221,25 @@ private:
   QComboBox* previous_queue_type;
 
   /**
+   * @brief UI widgets for the playback cache limits
+   */
+  QSpinBox* playback_cache_ram_spinbox;
+  QSpinBox* playback_cache_disk_spinbox;
+
+  /**
    * @brief UI widget for editing the size of textboxes in the EffectControls panel
    */
   QSpinBox* effect_textbox_lines_field;
+
+  /**
+   * @brief UI widgets for screen animation, scroll and zoom tuning
+   */
+  QDoubleSpinBox* ui_animation_speed_spinbox;
+  QDoubleSpinBox* ui_motion_blur_spinbox;
+  QSpinBox* smooth_scroll_ms_spinbox;
+  QDoubleSpinBox* scroll_wheel_sensitivity_spinbox;
+  QSpinBox* smooth_zoom_ms_spinbox;
+  QDoubleSpinBox* zoom_wheel_sensitivity_spinbox;
 
   /**
    * @brief UI widget for selecting the output audio device
@@ -264,6 +292,16 @@ private:
    * @brief UI widget for selecting the current UI style
    */
   QComboBox* ui_style;
+
+  /**
+   * @brief Preview widget showing the selected colorway
+   */
+  ThemePreviewWidget* theme_preview_;
+
+  /**
+   * @brief Colorway that was active when the dialog opened
+   */
+  olive::styling::Style original_style_;
 
   /**
    * @brief Stored default Sequence object

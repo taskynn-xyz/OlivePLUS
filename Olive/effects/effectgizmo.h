@@ -24,7 +24,8 @@
 enum GizmoType {
   GIZMO_TYPE_DOT,
   GIZMO_TYPE_POLY,
-  GIZMO_TYPE_TARGET
+  GIZMO_TYPE_TARGET,
+  GIZMO_TYPE_BEZIER
 };
 
 #define GIZMO_DOT_SIZE 2.5
@@ -47,6 +48,7 @@ public:
 
   QVector<QPoint> world_pos;
   QVector<QPoint> screen_pos;
+  int selected_point;
 
   DoubleField* x_field1;
   double x_field_multi1;

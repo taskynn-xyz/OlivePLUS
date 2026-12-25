@@ -62,6 +62,14 @@ class Sequence;
  */
 bool track_is_adjacent_to(int candidate_track, int min_track, int max_track);
 
+/**
+ * @brief Whether a track is directly above or below any selected video layer
+ *
+ * The layer's own track is never a parent choice. For a single selected layer this gives
+ * exactly the track above and the track below it.
+ */
+bool track_is_adjacent_to_selection(const QVector<Clip*>& selected_clips, int candidate_track);
+
 class Clip {
 public:
   Clip(Sequence *s);

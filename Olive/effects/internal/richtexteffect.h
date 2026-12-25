@@ -3,7 +3,10 @@
 
 #include "effects/effect.h"
 
+#include <QPoint>
+
 class QTextDocument;
+struct TextViewStyle;
 
 class RichTextEffect : public Effect {
   Q_OBJECT
@@ -21,7 +24,10 @@ protected:
    * title takes its formatting from the effect panel rather than only from the stored HTML.
    */
   virtual void PrepareDocument(QTextDocument& doc, double timecode);
-private:
+
+  QPoint CalculateRenderOffset(double timecode, int doc_width, int doc_height);
+  void BuildStyle(double timecode, TextViewStyle& style);
+
   StringField* text_val;
   DoubleField* padding_field;
   DoubleField* position_x;

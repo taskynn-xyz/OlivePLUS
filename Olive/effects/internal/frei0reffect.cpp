@@ -116,7 +116,7 @@ Frei0rEffect::~Frei0rEffect() {
   }
 }
 
-void Frei0rEffect::process_image(double timecode, uint8_t *input, uint8_t *output, int) {
+void Frei0rEffect::process_image(double timecode, uint8_t *input, uint8_t *output, int, int, int, int) {
   f0rUpdateFunc update_func = reinterpret_cast<f0rUpdateFunc>(handle.resolve("f0r_update"));
 
   for (int i=0;i<param_count;i++) {

@@ -49,6 +49,9 @@ QWidget *StringField::CreateWidget(QWidget *existing)
 
 void StringField::UpdateWidgetValue(QWidget *widget, double timecode)
 {
+  if (qIsNaN(timecode)) {
+    return;
+  }
   TextEditEx* text = static_cast<TextEditEx*>(widget);
 
   text->blockSignals(true);

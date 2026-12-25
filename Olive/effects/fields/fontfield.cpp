@@ -49,6 +49,9 @@ QWidget *FontField::CreateWidget(QWidget *existing)
 
 void FontField::UpdateWidgetValue(QWidget *widget, double timecode)
 {
+  if (qIsNaN(timecode)) {
+    return;
+  }
   QVariant data = GetValueAt(timecode);
 
   ComboBoxEx* cb = static_cast<ComboBoxEx*>(widget);

@@ -89,7 +89,13 @@ void EffectField::UpdateWidgetValue(QWidget *, double) {}
 
 QVariant EffectField::GetValueAt(double timecode)
 {
+  QMutexLocker value_locker(&value_mutex_);
   if (HasKeyframes()) {
+    // NaN is passed by the effect panel when several selected items have different values.
+    // Never index keyframe arrays with it; return the last valid persistent value instead.
+    if (!qIsFinite(timecode)) {
+      return persistent_data_;
+    }
     int before_keyframe;
     int after_keyframe;
     double progress;
@@ -200,38 +206,42 @@ QVariant EffectField::GetValueAt(double timecode)
 
 void EffectField::SetValueAt(double time, const QVariant &value)
 {
-  if (HasKeyframes()) {
+  {
+    QMutexLocker value_locker(&value_mutex_);
 
-    // Create keyframe here
+    if (HasKeyframes()) {
 
-    // Convert seconds timecode to frame
-    long frame_timecode = SecondsToFrame(time);
+      // Create keyframe here
 
-    // Check array if a keyframe at this time already exists
-    int keyframe_index = -1;
-    for (int i=0;i<keyframes.size();i++) {
-      if (keyframes.at(i).time == frame_timecode) {
-        keyframe_index = i;
-        break;
+      // Convert seconds timecode to frame
+      long frame_timecode = SecondsToFrame(time);
+
+      // Check array if a keyframe at this time already exists
+      int keyframe_index = -1;
+      for (int i=0;i<keyframes.size();i++) {
+        if (keyframes.at(i).time == frame_timecode) {
+          keyframe_index = i;
+          break;
+        }
       }
-    }
 
-    // If keyframe doesn't exist, make it
-    if (keyframe_index == -1) {
-      EffectKeyframe key;
-      key.time = frame_timecode;
-      key.data = value;
-      key.type = (keyframes.isEmpty()) ? EFFECT_KEYFRAME_LINEAR : keyframes.last().type;
-      keyframes.append(key);
+      // If keyframe doesn't exist, make it
+      if (keyframe_index == -1) {
+        EffectKeyframe key;
+        key.time = frame_timecode;
+        key.data = value;
+        key.type = (keyframes.isEmpty()) ? EFFECT_KEYFRAME_LINEAR : keyframes.last().type;
+        keyframes.append(key);
+      } else {
+        EffectKeyframe& key = keyframes[keyframe_index];
+        key.data = value;
+      }
+
     } else {
-      EffectKeyframe& key = keyframes[keyframe_index];
-      key.data = value;
+
+      persistent_data_ = value;
+
     }
-
-  } else {
-
-    persistent_data_ = value;
-
   }
 
   emit Changed();
@@ -254,25 +264,39 @@ void EffectField::PrepareDataForKeyframing(bool enabled, ComboAction *ca)
   if (enabled) {
 
     // Create keyframe from perpetual data
-    EffectKeyframe key;
+    const QVariant current_data = GetValueAt(Now());
+    int new_index = 0;
+    {
+      QMutexLocker locker(&value_mutex_);
+      EffectKeyframe key;
 
-    key.time = NowInFrames();
-    key.data = persistent_data_;
-    key.type = EFFECT_KEYFRAME_LINEAR;
+      key.time = NowInFrames();
+      key.data = current_data;
+      key.type = EFFECT_KEYFRAME_LINEAR;
 
-    keyframes.append(key);
+      keyframes.append(key);
+      new_index = keyframes.size() - 1;
+    }
 
-    ca->append(new KeyframeAdd(this, keyframes.size()-1));
+    ca->append(new KeyframeAdd(this, new_index));
 
   } else {
 
     // Convert keyframes to one "perpetual" keyframe
 
     // Set first keyframe to whatever the data is now
-    ca->append(new SetQVariant(&persistent_data_, persistent_data_, GetValueAt(Now())));
+    const QVariant current_data = GetValueAt(Now());
+    QVariant old_data;
+    int key_count = 0;
+    {
+      QMutexLocker locker(&value_mutex_);
+      old_data = persistent_data_;
+      key_count = keyframes.size();
+    }
+    ca->append(new SetQVariant(&persistent_data_, old_data, current_data, this));
 
     // Delete all keyframes
-    for (int i=0;i<keyframes.size();i++) {
+    for (int i=0;i<key_count;i++) {
       ca->append(new KeyframeDelete(this, 0));
     }
 
@@ -310,29 +334,15 @@ double EffectField::GetValidKeyframeHandlePosition(int key, bool post) {
     return adjusted_key;
   }
 
-  double comp = keyframes.at(comp_key).time - keyframes.at(key).time;
+  const double comp = keyframes.at(comp_key).time - keyframes.at(key).time;
 
-  // if comp keyframe is bezier, validate with its accompanying handle
-  if (keyframes.at(comp_key).type == EFFECT_KEYFRAME_BEZIER) {
-    double relative_comp_handle = comp + (post ? keyframes.at(comp_key).pre_handle_x : keyframes.at(comp_key).post_handle_x);
-    // return an average
-    if ((post && keyframes.at(key).post_handle_x > relative_comp_handle)
-        || (!post && keyframes.at(key).pre_handle_x < relative_comp_handle)) {
-      adjusted_key = (adjusted_key + relative_comp_handle)*0.5;
-    }
+  // Keep each handle inside the time range of its own segment. Handles from the two
+  // keyframes may cross the middle of the segment, which makes a sharp S-curve possible.
+  if (post) {
+    return qBound(0.0, adjusted_key, comp);
+  } else {
+    return qBound(comp, adjusted_key, 0.0);
   }
-
-  // don't let handle go beyond the compare keyframe's time
-  if (post == (adjusted_key > comp)) {
-    return comp;
-  }
-
-  if (post == (adjusted_key < 0)) {
-    return 0;
-  }
-
-  // original value is valid
-  return adjusted_key;
 }
 
 double EffectField::FrameToSeconds(long frame) {
@@ -340,7 +350,21 @@ double EffectField::FrameToSeconds(long frame) {
 }
 
 long EffectField::SecondsToFrame(double seconds) {
-  return qRound(seconds * GetParentRow()->GetParentEffect()->parent_clip->sequence->frame_rate);
+  Clip* clip = GetParentRow()->GetParentEffect()->parent_clip;
+  if (clip == nullptr || clip->sequence == nullptr || !qIsFinite(seconds)) {
+    return 0;
+  }
+  const double frame = seconds * clip->sequence->frame_rate;
+  if (!qIsFinite(frame)) {
+    return 0;
+  }
+  if (frame >= 2147483647.0) {
+    return 2147483647L;
+  }
+  if (frame <= -2147483648.0) {
+    return -2147483647L - 1L;
+  }
+  return (long)qRound64(frame);
 }
 
 void EffectField::GetKeyframeData(double timecode, int &before, int &after, double &progress) {
@@ -352,6 +376,13 @@ void EffectField::GetKeyframeData(double timecode, int &before, int &after, doub
   // of snapping to a keyframe. The tolerance keeps whole-frame timecodes landing exactly on keyframes.
   const double frame = timecode * GetParentRow()->GetParentEffect()->parent_clip->sequence->frame_rate;
   const double kFrameTolerance = 1e-4;
+
+  if (!qIsFinite(frame)) {
+    before = 0;
+    after = 0;
+    progress = 0.0;
+    return;
+  }
 
   for (int i=0;i<keyframes.size();i++) {
     long eval_keyframe_time = keyframes.at(i).time;
@@ -377,9 +408,13 @@ void EffectField::GetKeyframeData(double timecode, int &before, int &after, doub
   } else if (before_keyframe_index > -1) {
     before = before_keyframe_index;
     after = before_keyframe_index;
-  } else {
+  } else if (after_keyframe_index > -1) {
     before = after_keyframe_index;
     after = after_keyframe_index;
+  } else if (!keyframes.isEmpty()) {
+    // Defensive fallback: never leave an invalid index for GetValueAt() to read.
+    before = 0;
+    after = 0;
   }
 }
 

@@ -25,6 +25,7 @@
 class Viewer;
 class ViewerWidget;
 class QScrollBar;
+namespace olive { namespace ui { class SmoothScroll; class SmoothScalar; } }
 
 class ViewerContainer : public QWidget
 {
@@ -39,6 +40,8 @@ public:
 	void dragScrollPress(const QPoint&);
 	void dragScrollMove(const QPoint&);
 	void parseWheelEvent(QWheelEvent* event);
+	void zoom_by(double factor);
+	void set_zoom_value(double z);
 
 	Viewer* viewer;
 	ViewerWidget* child;
@@ -64,6 +67,10 @@ private:
 	int vert_start;
 	QScrollBar* horizontal_scrollbar;
 	QScrollBar* vertical_scrollbar;
+	olive::ui::SmoothScalar* zoom_motion_;
+	olive::ui::SmoothScroll* horizontal_scroll_motion_;
+	olive::ui::SmoothScroll* vertical_scroll_motion_;
+	bool applying_zoom_;
 };
 
 #endif // VIEWERCONTAINER_H

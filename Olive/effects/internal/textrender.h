@@ -3,6 +3,7 @@
 
 #include <QColor>
 #include <QImage>
+#include <QPainterPath>
 #include <QPoint>
 #include <QRect>
 #include <QString>
@@ -73,6 +74,15 @@ namespace text {
  */
 void RenderStyled(QImage& target, QTextDocument& doc, const QPoint& offset, const QRect& clip,
                   const TextViewStyle& style);
+
+/**
+ * @brief Render an already-built glyph outline with a TextViewStyle
+ *
+ * Used by text generators that build their own outline (e.g. a variable font with custom axes)
+ * but still want the same fill, outline and shadow look as rich text.
+ */
+void RenderStyledPath(QImage& target, const QPainterPath& path, const QColor& color,
+                      const QPoint& offset, const QRect& clip, const TextViewStyle& style);
 
 }
 }

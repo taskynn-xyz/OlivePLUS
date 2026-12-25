@@ -23,9 +23,11 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QMouseEvent>
+#include <QWheelEvent>
 #include <QScrollBar>
 #include <QtMath>
 #include <QAction>
+#include <cstring>
 
 #include "mainwindow.h"
 #include "panels/panels.h"
@@ -39,6 +41,8 @@
 #include "ui/menu.h"
 #include "ui/menuhelper.h"
 #include "global/debug.h"
+#include "ui/styling.h"
+#include "ui/smoothmotion.h"
 #include "undo/undostack.h"
 
 #define CLICK_RANGE 5
@@ -69,7 +73,9 @@ TimelineHeader::TimelineHeader(QWidget *parent) :
   fm(font()),
   dragging_markers(false),
   scroll(0),
-  height_actual(fm.height())
+  height_actual(fm.height()),
+  ruler_signature_(0),
+  ruler_cache_valid_(false)
 {
   setCursor(Qt::ArrowCursor);
   setMouseTracking(true);
@@ -150,6 +156,20 @@ void TimelineHeader::show_text(bool enable) {
 
 void TimelineHeader::mousePressEvent(QMouseEvent* event) {
   if (viewer->seq != nullptr && event->buttons() & Qt::LeftButton) {
+    if (panel_timeline->tool == TIMELINE_TOOL_SELECT) {
+      long seq_end = qMax(0L, viewer->seq->getEndFrame());
+      long frame = qBound(0L, getHeaderFrameFromScreenPoint(event->pos().x()), seq_end);
+      if (snapping) panel_timeline->snap_to_timeline(&frame, true, true, false);
+      frame = qBound(0L, frame, seq_end);
+
+      panel_timeline->range_select_start = frame;
+      panel_timeline->range_select_end = frame;
+      panel_timeline->range_selecting = true;
+      dragging = true;
+      panel_timeline->repaint_timeline();
+      return;
+    }
+
     if (resizing_workarea) {
       sequence_end = viewer->seq->getEndFrame();
     } else {
@@ -215,7 +235,15 @@ void TimelineHeader::mousePressEvent(QMouseEvent* event) {
 void TimelineHeader::mouseMoveEvent(QMouseEvent* event) {
   if (viewer->seq != nullptr) {
     if (dragging) {
-      if (resizing_workarea) {
+      if (panel_timeline->range_selecting) {
+        long seq_end = qMax(0L, viewer->seq->getEndFrame());
+        long frame = qBound(0L, getHeaderFrameFromScreenPoint(event->pos().x()), seq_end);
+        if (snapping) panel_timeline->snap_to_timeline(&frame, true, true, false);
+        frame = qBound(0L, frame, seq_end);
+
+        panel_timeline->range_select_end = frame;
+        panel_timeline->repaint_timeline();
+      } else if (resizing_workarea) {
         long frame = getHeaderFrameFromScreenPoint(event->pos().x());
         if (snapping) panel_timeline->snap_to_timeline(&frame, true, true, false);
 
@@ -259,7 +287,8 @@ void TimelineHeader::mouseMoveEvent(QMouseEvent* event) {
     } else {
       resizing_workarea = false;
       unsetCursor();
-      if (viewer->seq != nullptr && viewer->seq->using_workarea) {
+      if (viewer->seq != nullptr && viewer->seq->using_workarea
+          && panel_timeline->tool != TIMELINE_TOOL_SELECT) {
         long min_frame = getHeaderFrameFromScreenPoint(event->pos().x() - CLICK_RANGE) - 1;
         long max_frame = getHeaderFrameFromScreenPoint(event->pos().x() + CLICK_RANGE) + 1;
         if (viewer->seq->workarea_in > min_frame && viewer->seq->workarea_in < max_frame) {
@@ -279,8 +308,31 @@ void TimelineHeader::mouseMoveEvent(QMouseEvent* event) {
   }
 }
 
-void TimelineHeader::mouseReleaseEvent(QMouseEvent*) {
+void TimelineHeader::mouseReleaseEvent(QMouseEvent* event) {
   if (viewer->seq != nullptr) {
+    if (panel_timeline->range_selecting) {
+      long seq_end = qMax(0L, viewer->seq->getEndFrame());
+      long start = qBound(0L, panel_timeline->range_select_start, seq_end);
+      long end = qBound(0L, getHeaderFrameFromScreenPoint(event->pos().x()), seq_end);
+      if (snapping) panel_timeline->snap_to_timeline(&end, true, true, false);
+      end = qBound(0L, end, seq_end);
+
+      long range_in = qMin(start, end);
+      long range_out = qMax(start, end);
+      if (range_out > range_in) {
+        olive::UndoStack.push(new SetTimelineInOutCommand(viewer->seq.get(), true, range_in, range_out));
+      } else if (viewer->seq->using_workarea) {
+        olive::UndoStack.push(new SetTimelineInOutCommand(viewer->seq.get(), false, 0, 0));
+      }
+
+      panel_timeline->range_selecting = false;
+      dragging = false;
+      panel_timeline->snapped = false;
+      panel_timeline->repaint_timeline();
+      update_parents();
+      return;
+    }
+
     dragging = false;
     if (resizing_workarea) {
       olive::UndoStack.push(new SetTimelineInOutCommand(viewer->seq.get(), true, temp_workarea_in, temp_workarea_out));
@@ -353,127 +405,207 @@ void TimelineHeader::delete_markers() {
   }
 }
 
-void TimelineHeader::paintEvent(QPaintEvent*) {
-  if (viewer->seq != nullptr && zoom > 0) {
-    QPainter p(this);
-    int yoff = get_marker_offset();
+quint64 TimelineHeader::compute_ruler_signature() const {
+  quint64 h = 1469598103934665603ULL;
+  auto mix = [&h](quint64 v) {
+    h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+  };
+  auto mix_double = [&mix](double d) {
+    quint64 bits = 0;
+    std::memcpy(&bits, &d, sizeof(bits));
+    mix(bits);
+  };
 
-    double interval = viewer->seq->frame_rate;
-    int textWidth = 0;
-    int lastTextBoundary = INT_MIN;
+  mix(static_cast<quint64>(width()));
+  mix(static_cast<quint64>(height()));
+  mix_double(zoom);
+  mix(static_cast<quint64>(static_cast<qint64>(scroll) + 0x80000000LL));
+  mix(static_cast<quint64>(in_visible));
+  mix(text_enabled ? 1 : 0);
+  mix(static_cast<quint64>(olive::CurrentConfig.center_timeline_timecodes));
+  mix(static_cast<quint64>(olive::CurrentConfig.timecode_view));
+  mix(static_cast<quint64>(olive::CurrentConfig.style));
+  mix(static_cast<quint64>(reinterpret_cast<quintptr>(viewer->seq.get())));
+  mix_double(viewer->seq != nullptr ? viewer->seq->frame_rate : 0.0);
+  return h;
+}
 
-    int lastLineX = INT_MIN;
-
-    int sublineCount = 1;
-    int sublineTest = qRound(interval*zoom);
-    int sublineInterval = 1;
-    while (sublineTest > SUBLINE_MIN_PADDING
-           && sublineInterval >= 1) {
-      sublineCount *= 2;
-      sublineInterval = (interval/sublineCount);
-      sublineTest = qRound(sublineInterval*zoom);
-    }
-    sublineCount = qMin(sublineCount, qRound(interval));
-
-    int text_x, fullTextWidth;
-    QString timecode;
-
-    // find where to start drawing lines (lineX algorithm reversed if lineX = 0)
-    int i = qFloor(double(scroll)/zoom/interval);
-
-    while (true) {
-      long frame = qRound(interval*i);
-      int lineX = qRound(frame*zoom) - scroll;
-
-      if (lineX > width()) break;
-
-      // draw text
-      bool draw_text = false;
-      if (text_enabled && lineX-textWidth > lastTextBoundary) {
-        timecode = frame_to_timecode(frame + in_visible, olive::CurrentConfig.timecode_view, viewer->seq->frame_rate);
-        fullTextWidth = fm.width(timecode);
-        textWidth = fullTextWidth>>1;
-
-        text_x = lineX;
-
-        // centers the text to that point on the timeline, LEFT aligns it if not
-        if (olive::CurrentConfig.center_timeline_timecodes) {
-          text_x -= textWidth;
-        } else {
-          text_x += TEXT_PADDING_FROM_LINE;
-        }
-
-        lastTextBoundary = lineX+textWidth;
-        if (lastTextBoundary >= 0) {
-          draw_text = true;
-        }
-      }
-
-      if (lineX > lastLineX+LINE_MIN_PADDING) {
-        if (draw_text) {
-          p.setPen(olive::styling::GetIconColor());
-          p.drawText(QRect(text_x, 0, fullTextWidth, yoff), timecode);
-        }
-
-        // draw line markers
-        p.setPen(Qt::gray);
-        p.drawLine(lineX, (!olive::CurrentConfig.center_timeline_timecodes && draw_text) ? 0 : yoff, lineX, height());
-
-        // draw sub-line markers
-        for (int j=1;j<sublineCount;j++) {
-          int sublineX = lineX+(qRound(j*interval/sublineCount)*zoom);
-          p.drawLine(sublineX, yoff, sublineX, yoff+(height()/4));
-        }
-
-        lastLineX = lineX;
-      }
-
-      i++;
-    }
-
-    // draw in/out selection
-    int in_x;
-    if (viewer->seq->using_workarea) {
-      in_x = getHeaderScreenPointFromFrame((resizing_workarea ? temp_workarea_in : viewer->seq->workarea_in));
-      int out_x = getHeaderScreenPointFromFrame((resizing_workarea ? temp_workarea_out : viewer->seq->workarea_out));
-      p.fillRect(QRect(in_x, 0, out_x-in_x, height()), QColor(0, 192, 255, 128));
-      p.setPen(olive::styling::GetIconColor());
-      p.drawLine(in_x, 0, in_x, height());
-      p.drawLine(out_x, 0, out_x, height());
-    }
-
-    // draw markers
-    for (int i=0;i<viewer->marker_ref->size();i++) {
-      const Marker& m = viewer->marker_ref->at(i);
-
-      int marker_x = getHeaderScreenPointFromFrame(m.frame);
-
-      bool selected = false;
-      for (int j=0;j<selected_markers.size();j++) {
-        if (selected_markers.at(j) == i) {
-          selected = true;
-          break;
-        }
-      }
-
-      draw_marker(p, marker_x, yoff, height()-1, selected);
-    }
-
-    // draw playhead triangle
-    p.setRenderHint(QPainter::Antialiasing);
-    in_x = getHeaderScreenPointFromFrame(viewer->seq->playhead);
-    QPoint start(in_x, height()+2);
-    QPainterPath path;
-    path.moveTo(start + QPoint(1,0));
-    path.lineTo(in_x-PLAYHEAD_SIZE, yoff);
-    path.lineTo(in_x+PLAYHEAD_SIZE+1, yoff);
-    path.lineTo(start);
-    p.fillPath(path, Qt::red);
-
-    // Draw white line at the top for clarity
-    p.setPen(Qt::gray);
-    p.drawLine(0, 0, width(), 0);
+void TimelineHeader::draw_ruler_cache() {
+  ruler_cache_ = QPixmap();
+  if (viewer->seq == nullptr || zoom <= 0 || width() <= 0 || height() <= 0) {
+    return;
   }
+
+  QPixmap cache(size());
+  if (cache.isNull()) {
+    return;
+  }
+  const olive::styling::Theme theme = olive::styling::CurrentTheme();
+  cache.fill(theme.field);
+
+  QPainter p(&cache);
+  const int yoff = get_marker_offset();
+
+  double interval = viewer->seq->frame_rate;
+  int textWidth = 0;
+  int lastTextBoundary = INT_MIN;
+
+  int lastLineX = INT_MIN;
+
+  int sublineCount = 1;
+  int sublineTest = qRound(interval*zoom);
+  int sublineInterval = 1;
+  while (sublineTest > SUBLINE_MIN_PADDING
+         && sublineInterval >= 1) {
+    sublineCount *= 2;
+    sublineInterval = (interval/sublineCount);
+    sublineTest = qRound(sublineInterval*zoom);
+  }
+  sublineCount = qMin(sublineCount, qRound(interval));
+
+  int text_x, fullTextWidth;
+  QString timecode;
+
+  // find where to start drawing lines (lineX algorithm reversed if lineX = 0)
+  int i = qFloor(double(scroll)/zoom/interval);
+
+  while (true) {
+    long frame = qRound(interval*i);
+    int lineX = qRound(frame*zoom) - scroll;
+
+    if (lineX > width()) break;
+
+    // draw text
+    bool draw_text = false;
+    if (text_enabled && lineX-textWidth > lastTextBoundary) {
+      timecode = frame_to_timecode(frame + in_visible, olive::CurrentConfig.timecode_view, viewer->seq->frame_rate);
+      fullTextWidth = fm.horizontalAdvance(timecode);
+      textWidth = fullTextWidth>>1;
+
+      text_x = lineX;
+
+      // centers the text to that point on the timeline, LEFT aligns it if not
+      if (olive::CurrentConfig.center_timeline_timecodes) {
+        text_x -= textWidth;
+      } else {
+        text_x += TEXT_PADDING_FROM_LINE;
+      }
+
+      lastTextBoundary = lineX+textWidth;
+      if (lastTextBoundary >= 0) {
+        draw_text = true;
+      }
+    }
+
+    if (lineX > lastLineX+LINE_MIN_PADDING) {
+      if (draw_text) {
+        p.setPen(olive::styling::GetIconColor());
+        p.drawText(QRect(text_x, 0, fullTextWidth, yoff), timecode);
+      }
+
+      // draw line markers
+      p.setPen(theme.border);
+      p.drawLine(lineX, (!olive::CurrentConfig.center_timeline_timecodes && draw_text) ? 0 : yoff, lineX, height());
+
+      // draw sub-line markers
+      for (int j=1;j<sublineCount;j++) {
+        int sublineX = lineX+(qRound(j*interval/sublineCount)*zoom);
+        p.drawLine(sublineX, yoff, sublineX, yoff+(height()/4));
+      }
+
+      lastLineX = lineX;
+    }
+
+    i++;
+  }
+
+  // subtle top and bottom edges frame the ruler
+  p.setPen(Qt::gray);
+  p.drawLine(0, 0, width(), 0);
+  p.setPen(theme.border);
+  p.drawLine(0, height() - 1, width(), height() - 1);
+
+  ruler_cache_ = cache;
+}
+
+void TimelineHeader::paintEvent(QPaintEvent*) {
+  if (viewer->seq == nullptr || zoom <= 0 || width() <= 0 || height() <= 0) {
+    return;
+  }
+
+  const quint64 signature = compute_ruler_signature();
+  if (!ruler_cache_valid_ || ruler_signature_ != signature
+      || ruler_cache_.isNull() || ruler_cache_.size() != size()) {
+    draw_ruler_cache();
+    ruler_signature_ = signature;
+    ruler_cache_valid_ = !ruler_cache_.isNull();
+  }
+
+  QPainter p(this);
+  if (ruler_cache_valid_ && !ruler_cache_.isNull()) {
+    p.drawPixmap(0, 0, ruler_cache_);
+  } else {
+    p.fillRect(rect(), olive::styling::CurrentTheme().field);
+  }
+
+  const int yoff = get_marker_offset();
+  const olive::styling::Theme theme = olive::styling::CurrentTheme();
+
+  // draw selected region (work area or an active range selection)
+  int in_x;
+  if (panel_timeline->range_selecting || resizing_workarea || viewer->seq->using_workarea) {
+    long display_in;
+    long display_out;
+    if (panel_timeline->range_selecting) {
+      display_in = qMin(panel_timeline->range_select_start, panel_timeline->range_select_end);
+      display_out = qMax(panel_timeline->range_select_start, panel_timeline->range_select_end);
+    } else if (resizing_workarea) {
+      display_in = temp_workarea_in;
+      display_out = temp_workarea_out;
+    } else {
+      display_in = viewer->seq->workarea_in;
+      display_out = viewer->seq->workarea_out;
+    }
+
+    in_x = getHeaderScreenPointFromFrame(display_in);
+    int out_x = getHeaderScreenPointFromFrame(display_out);
+    QColor workarea_color = theme.accent;
+    workarea_color.setAlpha(70);
+    p.fillRect(QRect(in_x, 0, out_x-in_x, height()), workarea_color);
+    p.setPen(olive::styling::GetIconColor());
+    p.drawLine(in_x, 0, in_x, height());
+    p.drawLine(out_x, 0, out_x, height());
+  }
+
+  // draw markers
+  for (int i=0;i<viewer->marker_ref->size();i++) {
+    const Marker& m = viewer->marker_ref->at(i);
+
+    int marker_x = getHeaderScreenPointFromFrame(m.frame);
+
+    bool selected = false;
+    for (int j=0;j<selected_markers.size();j++) {
+      if (selected_markers.at(j) == i) {
+        selected = true;
+        break;
+      }
+    }
+
+    draw_marker(p, marker_x, yoff, height()-1, selected);
+  }
+
+  // draw playhead triangle
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing);
+  in_x = getHeaderScreenPointFromFrame(viewer->seq->playhead);
+  QPoint start(in_x, height()+2);
+  QPainterPath path;
+  path.moveTo(start + QPoint(1,0));
+  path.lineTo(in_x-PLAYHEAD_SIZE, yoff);
+  path.lineTo(in_x+PLAYHEAD_SIZE+1, yoff);
+  path.lineTo(start);
+  p.fillPath(path, Qt::red);
+  p.restore();
 }
 
 void TimelineHeader::show_context_menu(const QPoint &pos) {
@@ -494,4 +626,21 @@ void TimelineHeader::show_context_menu(const QPoint &pos) {
 
 void TimelineHeader::resized_scroll_listener(double d) {
   update_zoom(zoom * d);
+}
+
+void TimelineHeader::wheelEvent(QWheelEvent* event) {
+  if (event->modifiers() & Qt::ControlModifier) {
+    int delta = event->angleDelta().y();
+    if (delta == 0) {
+      delta = -event->angleDelta().x();
+    }
+    if (delta != 0) {
+      const double exponent = double(delta) / 120.0 * olive::ui::ZoomWheelSensitivity();
+      const double factor = qPow(1.25, exponent);
+      emit wheel_zoom(factor, event->pos().x());
+    }
+    event->accept();
+    return;
+  }
+  QWidget::wheelEvent(event);
 }

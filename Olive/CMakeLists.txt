@@ -32,6 +32,8 @@ find_package(Qt5 5.7 REQUIRED
   LinguistTools
 )
 
+find_package(Freetype REQUIRED)
+
 find_package(FFMPEG 3.4 REQUIRED
   COMPONENTS
   avutil
@@ -108,6 +110,8 @@ set(OLIVE_SOURCES
   dialogs/newsequencedialog.h
   dialogs/preferencesdialog.cpp
   dialogs/preferencesdialog.h
+  dialogs/prerenderdialog.cpp
+  dialogs/prerenderdialog.h
   dialogs/proxydialog.cpp
   dialogs/proxydialog.h
   dialogs/replaceclipmediadialog.cpp
@@ -134,6 +138,10 @@ set(OLIVE_SOURCES
   effects/fields/labelfield.h
   effects/fields/stringfield.cpp
   effects/fields/stringfield.h
+  effects/fields/variableaxesfield.cpp
+  effects/fields/variableaxesfield.h
+  effects/fields/maskpathfield.cpp
+  effects/fields/maskpathfield.h
   effects/internal/audionoiseeffect.cpp
   effects/internal/audionoiseeffect.h
   effects/internal/blending.frag
@@ -167,6 +175,10 @@ set(OLIVE_SOURCES
   effects/internal/premultiply.frag
   effects/internal/cameraeffect.cpp
   effects/internal/cameraeffect.h
+  effects/internal/ofxhost.cpp
+  effects/internal/ofxhost.h
+  effects/internal/ofxeffect.cpp
+  effects/internal/ofxeffect.h
   effects/internal/richtexteffect.cpp
   effects/internal/richtexteffect.h
   effects/internal/textrender.cpp
@@ -177,6 +189,8 @@ set(OLIVE_SOURCES
   effects/internal/shakeeffect.h
   effects/internal/shapeeffect.cpp
   effects/internal/shapeeffect.h
+  effects/internal/maskeffect.cpp
+  effects/internal/maskeffect.h
   effects/internal/solideffect.cpp
   effects/internal/solideffect.h
   effects/internal/texteffect.cpp
@@ -207,6 +221,8 @@ set(OLIVE_SOURCES
   effects/effectrow.cpp
   effects/effectrow.h
   effects/keyframe.cpp
+  effects/variablefont.cpp
+  effects/variablefont.h
   effects/keyframe.h
   effects/transition.cpp
   effects/transition.h
@@ -220,6 +236,8 @@ set(OLIVE_SOURCES
   global/gpu.h
   global/math.cpp
   global/math.h
+  global/parallel.cpp
+  global/parallel.h
   global/path.cpp
   global/path.h
   include/vestige.h
@@ -264,6 +282,10 @@ set(OLIVE_SOURCES
   rendering/exportthread.h
   rendering/framebufferobject.cpp
   rendering/framebufferobject.h
+  rendering/playbackcache.cpp
+  rendering/playbackcache.h
+  rendering/prerenderthread.cpp
+  rendering/prerenderthread.h
   rendering/renderfunctions.cpp
   rendering/renderfunctions.h
   rendering/renderthread.cpp
@@ -280,6 +302,10 @@ set(OLIVE_SOURCES
   ui/audiomonitor.cpp
   ui/audiomonitor.h
   ui/blur.cpp
+  ui/fluidmotion.cpp
+  ui/fluidmotion.h
+  ui/smoothmotion.cpp
+  ui/smoothmotion.h
   ui/blur.h
   ui/clickablelabel.cpp
   ui/clickablelabel.h
@@ -325,6 +351,8 @@ set(OLIVE_SOURCES
   ui/menuhelper.h
   ui/panel.cpp
   ui/panel.h
+  ui/playbackcachebar.cpp
+  ui/playbackcachebar.h
   ui/playbutton.cpp
   ui/playbutton.h
   ui/rectangleselect.cpp
@@ -468,6 +496,8 @@ add_executable(${OLIVE_TARGET}
 
 target_compile_definitions(${OLIVE_TARGET} PRIVATE ${OLIVE_DEFINITIONS})
 
+target_include_directories(${OLIVE_TARGET} PRIVATE ${FREETYPE_INCLUDE_DIRS})
+
 # find_package(frei0r) locates frei0r.h but that directory is not a compiler
 # default (e.g. Homebrew on macOS), so put it on the include path explicitly.
 if(FREI0R_FOUND)
@@ -502,6 +532,7 @@ target_link_libraries(${OLIVE_TARGET}
   Qt5::Multimedia
   Qt5::OpenGL
   Qt5::Svg
+  ${FREETYPE_LIBRARIES}
   FFMPEG::avutil
   FFMPEG::avcodec
   FFMPEG::avformat

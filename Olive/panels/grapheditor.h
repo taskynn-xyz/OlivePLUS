@@ -45,27 +45,41 @@ public:
   bool view_is_under_mouse();
   void delete_selected_keys();
   void select_all();
+  void zoom_in();
+  void zoom_out();
 
   virtual void Retranslate() override;
 protected:
 private:
   GraphView* view;
   TimelineHeader* header;
+  QWidget* value_bar;
+  QWidget* value_fields_widget;
   QHBoxLayout* value_layout;
   QVector<LabelSlider*> field_sliders_;
   QVector<QPushButton*> field_enable_buttons;
+  QVector<QWidget*> field_widgets_;
   QLabel* current_row_desc;
+  QLabel* stats_label;
+  QLabel* hint_label;
   EffectRow* row;
   KeyframeNavigator* keyframe_nav;
   QPushButton* linear_button;
   QPushButton* bezier_button;
   QPushButton* hold_button;
   QPushButton* ease_button;
+  QPushButton* fit_all_button;
+  QPushButton* fit_selection_button;
+  QPushButton* reset_view_button;
 private slots:
   void set_key_button_enabled(bool e, int type);
   void set_keyframe_type();
   void apply_easing();
   void set_field_visibility(bool b);
+  void update_stats();
+  void fit_all();
+  void fit_selection();
+  void reset_view();
 };
 
 #endif // GRAPHEDITOR_H

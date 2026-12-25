@@ -39,6 +39,8 @@
 #include "ui/panel.h"
 #include "ui/effectui.h"
 
+namespace olive { namespace ui { class SmoothScroll; } }
+
 class EffectsArea : public QWidget {
   Q_OBJECT
 public:
@@ -50,6 +52,8 @@ protected:
   void resizeEvent(QResizeEvent*);
 public slots:
   void receive_wheel_event(QWheelEvent* e);
+private:
+  olive::ui::SmoothScroll* scroll_motion_;
 };
 
 class EffectControls : public Panel
@@ -141,6 +145,7 @@ private:
   KeyframeView* keyframeView;
   QWidget* vcontainer;
   QWidget* acontainer;
+  QLabel* emptyHint;
 };
 
 #endif // EFFECTCONTROLS_H

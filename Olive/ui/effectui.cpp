@@ -66,33 +66,118 @@ EffectUI::EffectUI(Effect* e) :
   SetTitle(effect_name);
 
   QWidget* ui = new QWidget(this);
+  ui->setObjectName(QStringLiteral("effectUI"));
   ui->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
   SetContents(ui);
 
   SetExpanded(e->IsExpanded());
   connect(this, SIGNAL(visibleChanged(bool)), e, SLOT(SetExpanded(bool)));
 
-  layout_ = new QGridLayout(ui);
-  layout_->setSpacing(4);
+  QVBoxLayout* outer_layout = new QVBoxLayout(ui);
+  outer_layout->setContentsMargins(4, 2, 4, 4);
+  outer_layout->setSpacing(2);
 
   connect(title_bar,
           SIGNAL(customContextMenuRequested(const QPoint&)),
           this,
           SLOT(show_context_menu(const QPoint&)));
 
-  int maximum_column = 0;
+  // Find maximum column to place keyframe controls. Count column spans, not just fields, so a
+  // spanning field (e.g. a multi-column widget) cannot overlap the keyframe navigator.
+  int maximum_column = 1;
+  for (int i=0;i<e->row_count();i++) {
+    int field_columns = 0;
+    EffectRow* row = e->row(i);
+    for (int j=0;j<row->FieldCount();j++) {
+      field_columns += qMax(1, row->Field(j)->GetColumnSpan());
+    }
+    maximum_column = qMax(maximum_column, field_columns + 1);
+  }
 
+  // Rows without a section live in this grid
+  QWidget* root_widget = new QWidget(ui);
+  layout_ = new QGridLayout(root_widget);
+  layout_->setContentsMargins(0, 0, 0, 0);
+  layout_->setHorizontalSpacing(4);
+  layout_->setVerticalSpacing(1);
+  layout_->setColumnStretch(1, 1);
+  outer_layout->addWidget(root_widget);
+  int root_rows = 0;
+
+  QVector<QString> section_names;
+  QVector<QGridLayout*> section_layouts;
+  QVector<int> section_row_counts;
+  QVector<bool> section_open_flags;
+
+  QVector<QGridLayout*> row_grids;
+  QVector<int> row_indices;
+
+  labels_.resize(e->row_count());
   widgets_.resize(e->row_count());
+  keyframe_navigators_.resize(e->row_count());
+  row_grids.resize(e->row_count());
+  row_indices.resize(e->row_count());
 
   for (int i=0;i<e->row_count();i++) {
     EffectRow* row = e->row(i);
 
+    QGridLayout* row_layout = layout_;
+    int row_index = 0;
+
+    const QString section = row->Section();
+    if (!section.isEmpty()) {
+      int pos = -1;
+      for (int s=0;s<section_names.size();s++) {
+        if (section_names.at(s) == section) {
+          pos = s;
+          break;
+        }
+      }
+      if (pos == -1) {
+        CollapsibleWidget* section_widget = new CollapsibleWidget(ui);
+        section_widget->SetCheckVisible(false);
+        section_widget->SetTitle(section);
+
+        QWidget* section_contents = new QWidget();
+        QGridLayout* section_grid = new QGridLayout(section_contents);
+        section_grid->setContentsMargins(6, 1, 0, 1);
+        section_grid->setHorizontalSpacing(4);
+        section_grid->setVerticalSpacing(1);
+        section_grid->setColumnStretch(1, 1);
+        section_widget->SetContents(section_contents);
+
+        // open the first section that requests it, collapse the rest to reduce clutter
+        bool any_section_open = false;
+        for (int s=0;s<section_open_flags.size();s++) {
+          if (section_open_flags.at(s)) { any_section_open = true; break; }
+        }
+        section_widget->SetExpanded(row->SectionOpen() && !any_section_open);
+        section_open_flags.append(row->SectionOpen() && !any_section_open);
+        outer_layout->addWidget(section_widget);
+
+        section_names.append(section);
+        section_layouts.append(section_grid);
+        section_row_counts.append(0);
+        pos = section_names.size() - 1;
+      }
+      row_layout = section_layouts.at(pos);
+      row_index = section_row_counts.at(pos);
+      section_row_counts[pos] = row_index + 1;
+    } else {
+      row_index = root_rows;
+      root_rows++;
+    }
+
+    row_grids[i] = row_layout;
+    row_indices[i] = row_index;
+
     ClickableLabel* row_label = new ClickableLabel(row->name());
+    row_label->setMinimumWidth(64);
     connect(row_label, SIGNAL(clicked()), row, SLOT(FocusRow()));
 
-    labels_.append(row_label);
+    labels_[i] = row_label;
 
-    layout_->addWidget(row_label, i, 0);
+    row_layout->addWidget(row_label, row_index, 0);
 
     widgets_[i].resize(row->FieldCount());
 
@@ -104,20 +189,15 @@ EffectUI::EffectUI(Effect* e) :
 
       widgets_[i][j] = widget;
 
-      layout_->addWidget(widget, i, column, 1, field->GetColumnSpan());
+      row_layout->addWidget(widget, row_index, column, 1, field->GetColumnSpan());
 
       column += field->GetColumnSpan();
     }
-
-    // Find maximum column to place keyframe controls
-    maximum_column = qMax(row->FieldCount(), maximum_column);
   }
 
+  root_widget->setVisible(root_rows > 0);
+
   // Create keyframe controls
-  maximum_column++;
-
-  keyframe_navigators_.resize(e->row_count());
-
   for (int i=0;i<e->row_count();i++) {
     EffectRow* row = e->row(i);
 
@@ -131,7 +211,7 @@ EffectUI::EffectUI(Effect* e) :
 
       AttachKeyframeNavigationToRow(row, nav);
 
-      layout_->addWidget(nav, i, maximum_column);
+      row_grids.at(i)->addWidget(nav, row_indices.at(i), maximum_column);
 
     } else {
 
@@ -187,17 +267,21 @@ Effect *EffectUI::GetEffect()
 }
 
 int EffectUI::GetRowY(int row, QWidget* mapToWidget) {
-
-  // Currently to get a Y value in the context of `mapToWidget`, we use `panel_effect_controls` as the base. Mapping
-  // to global doesn't work for some reason, so this is the best reference point we have.
+  if (row < 0 || row >= labels_.size() || labels_.at(row) == nullptr || mapToWidget == nullptr) return 0;
 
   QLabel* row_label = labels_.at(row);
 
-  // Get center point of label (label->rect()->center()->y() - instead of y()+height/2 - produces an inaccurate result)
-  return row_label->y()
-      + row_label->height() / 2
-      + mapToWidget->mapFrom(panel_effect_controls, contents->mapTo(panel_effect_controls, contents->pos())).y()
-      - title_bar->height();
+  // map the center of the label, so rows inside collapsible sections line up correctly.
+  // mapTo() only works for ancestors, and the keyframe view is not an ancestor of the label.
+  QWidget* window = mapToWidget->window();
+  if (window == nullptr) return 0;
+  const QPoint in_window = row_label->mapTo(window, QPoint(0, row_label->height() / 2));
+  return mapToWidget->mapFrom(window, in_window).y();
+}
+
+bool EffectUI::IsRowVisible(int row) {
+  if (row < 0 || row >= labels_.size() || labels_.at(row) == nullptr) return false;
+  return labels_.at(row)->isVisibleTo(this);
 }
 
 void EffectUI::UpdateFromEffect()

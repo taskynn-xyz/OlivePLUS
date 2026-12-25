@@ -26,6 +26,7 @@
 #include "global/config.h"
 #include "effects/effectloaders.h"
 #include "global/debug.h"
+#include "rendering/playbackcache.h"
 
 #include <QScrollBar>
 #include <QCoreApplication>
@@ -39,12 +40,20 @@ GraphEditor* panel_graph_editor = nullptr;
 
 void update_ui(bool modified) {
   if (modified) {
+    // the project changed, so old cached playback frames are stale (shown in blue)
+    PlaybackCache::instance().MarkStale();
     panel_effect_controls->SetClips();
   }
   panel_effect_controls->update_keyframes();
   panel_timeline->repaint_timeline();
   panel_sequence_viewer->update_viewer();
   panel_graph_editor->update_panel();
+}
+
+void update_effect_ui() {
+  // an effect or parameter changed: old preview frames are stale, render new ones
+  PlaybackCache::instance().MarkStale();
+  update_ui(false);
 }
 
 QDockWidget *get_focused_panel(bool force_hover) {

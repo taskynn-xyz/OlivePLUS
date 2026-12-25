@@ -69,6 +69,7 @@ int main(int argc, char *argv[]) {
                  "Environment Variables:\n"
                  "\tOLIVE_EFFECTS_PATH\tSpecify a path to search for GLSL shader effects\n"
                  "\tFREI0R_PATH\t\tSpecify a path to search for Frei0r effects\n"
+                 "\tOFX_PLUGIN_PATH\t\tSpecify a path to search for OFX plugin bundles\n"
                  "\tOLIVE_LANG_PATH\t\tSpecify a path to search for translation files\n"
                  "\n", argv[0]);
           return 0;

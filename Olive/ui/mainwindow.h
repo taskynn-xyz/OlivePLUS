@@ -28,6 +28,7 @@ class EffectControls;
 class Viewer;
 class Timeline;
 class QActionGroup;
+class PrerenderDialog;
 
 class MainWindow : public QMainWindow {
   Q_OBJECT
@@ -183,6 +184,9 @@ private slots:
      */
   void playbackMenu_About_To_Be_Shown();
   void set_playback_quality();
+  void open_prerender_dialog();
+  void settingsMenu_About_To_Be_Shown();
+  void set_theme_action();
 
   /**
      * @brief Function to prepare View menu.
@@ -310,6 +314,7 @@ private:
   QAction* shuttle_stop_;
   QAction* shuttle_right_;
   QAction* loop_action_;
+  QAction* prerender_action_;
 
   QMenu* playback_quality_menu;
   QActionGroup* playback_quality_group;
@@ -334,6 +339,7 @@ private:
   QMenu* tools_menu;
 
   QAction* pointer_tool_action;
+  QAction* range_tool_action;
   QAction* edit_tool_action;
   QAction* ripple_tool_action;
   QAction* razor_tool_action;
@@ -347,6 +353,11 @@ private:
   QAction* preferences_action_;
   QAction* clear_undo_action_;
 
+  // settings menu
+  QMenu* settings_menu;
+  QMenu* theme_menu;
+  QList<QAction*> theme_actions;
+
   // help menu
   QMenu* help_menu;
   QAction* action_search_;
@@ -356,6 +367,8 @@ private:
 
   // used to store the panel state when one panel is maximized
   QByteArray temp_panel_state;
+
+  PrerenderDialog* prerender_dialog_;
 
   // used in paintEvent() to determine the first paintEvent() performed
   bool first_show;

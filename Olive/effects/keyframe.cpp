@@ -68,7 +68,8 @@ void set_side_handle(EffectKeyframe& key,
                      bool post,
                      const EffectKeyframe* neighbour,
                      bool eased,
-                     bool numeric) {
+                     bool numeric,
+                     double handle_scale) {
   double x = post ? kAutoHandleFallback : -kAutoHandleFallback;
   double y = 0;
 
@@ -76,8 +77,7 @@ void set_side_handle(EffectKeyframe& key,
     const double gap = double(neighbour->time) - double(key.time);
 
     if (!qFuzzyIsNull(gap)) {
-      // A third of the way to the neighbour is the longest handle that cannot overshoot it
-      x = gap / 3.0;
+      x = gap * handle_scale;
 
       if (!eased && numeric) {
         y = (neighbour->data.toDouble() - key.data.toDouble()) / 3.0;
@@ -132,13 +132,19 @@ EasedKeyframe compute_eased_keyframe(EffectField* field, int key, KeyframeEasing
   const int prev = find_neighbour_keyframe(field->keyframes, key, false);
   const int next = find_neighbour_keyframe(field->keyframes, key, true);
 
-  const bool ease_in = (easing != KEYFRAME_EASING_OUT);
-  const bool ease_out = (easing != KEYFRAME_EASING_IN);
+  const bool sharp = (easing == KEYFRAME_EASING_SHARP_IN_OUT);
+  const bool ease_in = sharp || (easing != KEYFRAME_EASING_OUT);
+  const bool ease_out = sharp || (easing != KEYFRAME_EASING_IN);
   const bool numeric = (field->type() == EffectField::EFFECT_FIELD_DOUBLE);
+  // A sharp ease uses long flat handles. The two handles meet and cross in the middle of
+  // the segment, so the value holds near each key and changes quickly in the centre.
+  const double handle_scale = sharp ? 0.85 : (1.0 / 3.0);
 
   EffectKeyframe working = current;
-  set_side_handle(working, false, (prev > -1) ? &field->keyframes.at(prev) : nullptr, ease_in, numeric);
-  set_side_handle(working, true, (next > -1) ? &field->keyframes.at(next) : nullptr, ease_out, numeric);
+  set_side_handle(working, false, (prev > -1) ? &field->keyframes.at(prev) : nullptr,
+                  ease_in, numeric, handle_scale);
+  set_side_handle(working, true, (next > -1) ? &field->keyframes.at(next) : nullptr,
+                  ease_out, numeric, handle_scale);
 
   result.type = EFFECT_KEYFRAME_BEZIER;
   result.pre_handle_x = working.pre_handle_x;
@@ -187,7 +193,7 @@ void delete_keyframes(QVector<EffectField *>& selected_key_fields, QVector<int> 
     olive::UndoStack.push(ca);
     selected_keys.clear();
     selected_key_fields.clear();
-    update_ui(false);
+    update_effect_ui();
   }
 }
 
@@ -241,7 +247,7 @@ void apply_keyframe_easing(QVector<EffectField *> &fields, QVector<int> &keys, K
 
   if (ca->hasActions()) {
     olive::UndoStack.push(ca);
-    update_ui(false);
+    update_effect_ui();
   } else {
     delete ca;
   }

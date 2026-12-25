@@ -1,4 +1,4 @@
-OlivePLUS 1.0.2 - custom Windows x64 build
+OlivePLUS 1.1 (December 2026) - custom Windows x64 build
 ==========================================
 
 Local source modifications in this build
@@ -582,3 +582,244 @@ settings and cache inside this folder instead of %APPDATA%.
       main.cpp (early config read, surface format, ApplyPreference), dialogs/preferencesdialog.cpp/.h,
       rendering/cacher.cpp (decoder thread count), rendering/exportthread.cpp/.h (HardwareEncoder),
       dialogs/exportdialog.cpp/.h (Encoder row), ui/viewerwidget.cpp (preview divider), CMakeLists.
+
+32. OpenFX (OFX) plug-in support (December 2026)
+    - New OFX host in effects/internal/ofxhost.cpp/.h. It scans OFX_PLUGIN_PATH (split by the system
+      path separator), <exe>/ofx, <exe>/OFX, <exe>/effects/ofx, <exe>/effects/OFX, ../OFX/Plugins and
+      the standard OFX plug-in folders (/usr/OFX/Plugins, /Library/OFX/Plugins,
+      C:/Program Files/Common Files/OFX/Plugins, %PROGRAMDATA%/OFX/Plugins, ...), recursive to depth 8.
+      Plug-in bundles are .ofx files or folders ending in .ofx (including .ofx.bundle). Each plug-in
+      is described in its preferred context (Filter, then General, then Generator); Transition, Paint
+      and Retimer plug-ins are skipped. Only CPU rendering is supported: OpenGL OFX plug-ins,
+      custom overlay UI and OFX transitions are not.
+    - The OFX API headers are copied into include/openfx (BSD-3-Clause, see LICENSE.md). The host
+      provides the property, parameter, image-effect, memory, message, multithread and timeline
+      suites. Images are RGBA, premultiplied, PAR 1, full frame, in float or byte depth (float when
+      the plug-in supports it). The project size stays the full frame while the preview divider only
+      changes the pixel size and render scale, so spatial parameters behave the same in preview and
+      export.
+    - New OfxEffect (effects/internal/ofxeffect.h/.cpp) maps OFX parameters to Olive effect rows:
+      Double, Integer, Boolean, Choice, RGBA/RGB, String, Double2D/3D and Integer2D/3D (vectors become
+      two or three fields named _x/_y/_z). Hidden parameters are skipped. Group, Page, PushButton and
+      Custom parameters have no row. Values are pushed into the plug-in before every render. RGBA
+      values are saved as #aarrggbb so alpha survives project reload.
+    - New flag Effect::OfxFlag and internal id EFFECT_INTERNAL_OFX. In the compositor
+      (rendering/renderfunctions.cpp, process_ofx_effect) the clip texture is blitted into a temporary
+      FBO and read back, the plug-in renders on the CPU (rows flipped between Olive top-down and OFX
+      bottom-up), and the result is uploaded into a QOpenGLTexture that becomes the new composite
+      texture for the following effects. Generators render even without an input texture.
+    - OFX effects appear in the effect library under the OFX category, named by the plug-in label.
+      The tooltip shows grouping, identifier, version and bundle path.
+    - Files: include/openfx/* (new), effects/internal/ofxhost.cpp/.h (new),
+      effects/internal/ofxeffect.cpp/.h (new), effects/effect.cpp/.h, effects/effectloaders.cpp,
+      rendering/renderfunctions.cpp, main.cpp (--help), CMakeLists.txt.
+
+33. Effect picker window and OFX host fixes (December 2026)
+    - The Add Effect / Add Transition buttons in Effect Controls now open a small floating window
+      (panels/effectcontrols.cpp, EffectPickerDialog) with a search box and a tree of effects grouped
+      by category instead of the old cascading menu. Type to filter, double-click or press Enter to
+      add the effect. On Windows the list loads 582 plug-ins instead of 488 (NewBlue and Blobs now
+      load).
+    - OFX host fixes: unset properties now read as empty/zero with dimension 0, as the spec requires
+      for appendable list properties (this was why C++ Support Library plug-ins such as NewBlue failed
+      with status 4). The host descriptor now also reports API version, supported components, overlay
+      support and CPU/GPU render support. The context is set on the plug-in descriptor before
+      DescribeInContext.
+    - Animated OFX parameters: the parameter suite now evaluates values at any time from the Olive
+      keyframes (paramGetValueAtTime, paramGetValue, paramGetDerivative) and reports keyframe count,
+      key times, key index and kOfxParamPropIsAnimating. This lets effects that depend on parameter
+      motion, such as Sapphire S_BlurMoCurves, compute their motion blur. Red Giant Universe plug-ins
+      still fail because they require a Universe membership licence.
+
+34. Mask effect (December 2026)
+    - New Mask effect in the Distort category (effects/internal/maskeffect.cpp/.h,
+      effects/fields/maskpathfield.cpp/.h). It is a CPU image effect (Effect::ImageFlag), so it runs
+      on the clip's source frame before upload and can inspect the pixels.
+    - Bezier mode stores a closed cubic path of normalized points with in/out handles in a
+      keyframable MaskPathField. The viewer draws anchors and handles through a GizmoType Bezier
+      gizmo; points, handles and whole points can be dragged, with Reset and Add Point buttons in
+      the effect panel.
+    - Auto Subject mode builds a colour palette from border pixels, scores pixels by background
+      distance, local edge strength and centre bias, thresholds with Otsu and the Sensitivity
+      control, cleans with morphological close and hole fill, keeps the best centre-weighted
+      connected component and optionally smooths over time. Feather, Invert, Opacity, Sensitivity,
+      Center Bias and Temporal Smoothing rows control the result.
+    - The mask pass is parallelized with olive::parallel_for and is protected by a mutex for
+      concurrent render threads.
+    - Files: effects/internal/maskeffect.cpp/.h (new), effects/fields/maskpathfield.cpp/.h (new),
+      effects/effectfields.h, effects/effectloaders.cpp, effects/effect.cpp/.h,
+      effects/effectgizmo.cpp/.h, timeline/clip.cpp, CMakeLists.txt, olive.pro.
+
+35. Variable font axes and text safety (December 2026)
+    - New FreeType-based variable-font renderer (effects/variablefont.cpp/.h) reads a family's
+      variation axes and renders glyph outlines at custom axis coordinates (wght, wdth, etc.).
+      Results are cached per family.
+    - New VariableAxesField and VariableAxesWidget (effects/fields/variableaxesfield.cpp/.h) show
+      one slider per axis of the selected font. The selected axes are stored in the effect row as
+      tag=value pairs. Added to the Text and Title effects; Title wraps lines using the variable
+      font's own advance metrics, preserves paragraph alignment and applies a synthetic italic slant
+      when requested.
+    - textrender.cpp/.h gained RenderStyledPath() so an outline built outside QTextDocument (the
+      variable font path) gets the same gradient/outline/shadow styling as rich text.
+    - Text safety: RichTextEffect split CalculateRenderOffset()/BuildStyle(); padding, position,
+      outline width, shadow distance/softness/opacity, sizes and angles are clamped or defaulted
+      when NaN/infinite. Label sliders ignore NaN, avoid overflow and avoid displaying -0. Field
+      widgets ignore NaN timecodes. TimecodeEffect now uses its prepend text.
+    - Build: variable font support links FreeType; CI installs freetype on Windows, Linux and macOS.
+    - Files: effects/variablefont.cpp/.h (new), effects/fields/variableaxesfield.cpp/.h (new),
+      effects/internal/texteffect.cpp/.h, titleeffect.cpp/.h, richtexteffect.cpp/.h,
+      textrender.cpp/.h, effects/fields/*, ui/labelslider.cpp, CMakeLists.txt, olive.pro,
+      .github/workflows/build.yml.
+
+36. Playback cache and cache bar (December 2026)
+    - New PlaybackCache singleton (rendering/playbackcache.cpp/.h). Preview renders are cached by
+      sequence pointer, preview size and frame. Frames are kept in RAM up to
+      Config::playback_cache_ram_mb (default 512 MB), then written to a temporary per-process disk
+      folder up to Config::playback_cache_disk_mb (default 2048 MB). Disk writes keep at least
+      64 MB free.
+    - RenderThread checks the cache before rendering; a hit uploads the cached pixels to the
+      display texture, a miss renders and stores the frame. Export renders are not cached.
+    - Editing the project or an effect calls PlaybackCache::MarkStale(), which keeps old frames for
+      display as stale but never serves them as fresh previews. Changing sequence, preview quality
+      or opening/closing a sequence invalidates the cache.
+    - New PlaybackCacheBar widget above the timeline paints fresh cached ranges in green and stale
+      ranges in blue for the visible timeline area.
+    - Preferences > Playback gained RAM Limit and Disk Limit spin boxes.
+    - Files: rendering/playbackcache.cpp/.h (new), ui/playbackcachebar.cpp/.h (new),
+      rendering/renderthread.cpp, panels/panels.cpp/.h, panels/timeline.cpp/.h, panels/viewer.cpp,
+      ui/mainwindow.cpp, global/config.cpp/.h, dialogs/preferencesdialog.cpp/.h, CMakeLists.txt,
+      olive.pro.
+
+37. Prerender dialog and background prerender thread (December 2026)
+    - Playback > Prerender... (Ctrl+Shift+R) opens dialogs/prerenderdialog.cpp/.h. Range modes:
+      Entire Sequence, Work Area, Playhead to End, Start to Playhead, Selected Clips, Custom Range.
+      Options: preview quality, frame step, skip or overwrite existing frames, retries for frames
+      whose media is not ready, clear cache before starting, render reverse, and RAM/disk limit
+      sliders bounded by available memory/disk. Progress bar, cached/skipped/failed counts, elapsed
+      and remaining time, Pause/Resume, Stop, Clear Cache.
+    - PrerenderThread (rendering/prerenderthread.cpp/.h) renders a private Sequence copy on an
+      offscreen surface with an OpenGL context shared with the viewer, so the playhead and preview
+      are untouched. Sequence::copy_for_render() replicates clips and keeps parent links and shared
+      transitions intact. The thread stops when the cache generation changes (project edited, cache
+      cleared), supports pause and retries, and respects the cache Put result.
+    - Files: dialogs/prerenderdialog.cpp/.h (new), rendering/prerenderthread.cpp/.h (new),
+      timeline/sequence.cpp/.h, ui/mainwindow.cpp/.h, CMakeLists.txt, olive.pro.
+
+38. CPU thread pool and CPU effects (December 2026)
+    - New global/parallel.cpp/.h with cpu_thread_count() from Config::render_threads (0 = all
+      cores), parallel_for(range) and parallel_for_each(index). Jobs run on a shared QThreadPool;
+      small jobs and single-thread mode run directly.
+    - Used by OFX rendering and the OFX multi-thread suite, Mask effect, Gaussian blur separations
+      (ui/blur.cpp) and Shape effect feather blur.
+    - Preferences label changed from Preview Threads to CPU Threads; the tooltip now says it
+      controls decoding and CPU effects (OFX, Mask, title blur, shape feather). GPU compositing
+      remains on the render thread.
+    - Files: global/parallel.cpp/.h (new), effects/internal/ofxhost.cpp, maskeffect.cpp,
+      shapeeffect.cpp, ui/blur.cpp, dialogs/preferencesdialog.cpp/.h, CMakeLists.txt, olive.pro.
+
+39. Colorways, Settings menu and Preferences redesign (December 2026)
+    - Expanded olive::styling with 25 built-in colorways: Olive Dark (default), Olive Light, Paper,
+      Midnight, Nord, Forest, Ocean, Dusk, Ember, Wine, Graphite, Cobalt, Solarized Dark/Light,
+      Gruvbox Dark/Light, Dracula, Tokyo Night, Monokai, Catppuccin Mocha/Latte, Rose Pine, Sand,
+      Mint and Lavender, plus native styling. Each has a full Theme colour set (window, surface,
+      field, border, hover, pressed, text, disabled text, accent, selection).
+    - MainWindow now sets palette and stylesheet on qApp so dialogs, menus and floating panels
+      follow the active theme. A new Settings menu holds Preferences... (Ctrl+,) and a Colorway
+      submenu with checkable theme actions that switch live.
+    - Preferences dialog redesigned with a left sidebar and QStackedWidget (General, Behavior,
+      Appearance, Animations, Playback, Audio, Keyboard), grouped sections, and a custom-painted
+      theme preview. Choosing a built-in colorway previews it immediately; Cancel restores the
+      original. Native theme changes still require a restart.
+    - Custom-painted widgets (timeline, timeline header, graph view, playback cache bar, project
+      panel, success/selection colours, label sliders, colour buttons) read the active theme.
+      New check.svg and chevron-down-dark/light.svg icons are used by the stylesheet.
+    - Files: ui/styling.cpp/.h, ui/mainwindow.cpp/.h, dialogs/preferencesdialog.cpp/.h,
+      ui/colorbutton.cpp, ui/labelslider.cpp, ui/timelinewidget.cpp, ui/timelineheader.cpp,
+      ui/graphview.cpp, ui/viewercontainer.cpp, ui/playbackcachebar.cpp, panels/project.cpp,
+      icons/*.svg, icons/icons.qrc.
+
+40. UI animation settings, smooth scrolling and zooming (December 2026)
+    - New ui/smoothmotion.cpp/.h. SmoothScalar retargets an exponential value animation from its
+      current position and emits rounded updates on a 16 ms precise timer; SmoothScroll wraps a
+      QScrollBar, cancels on user drag/external set and clamps to the bar range. Duration helpers
+      read the animation settings and scale by Animation Speed; when UI animations are disabled,
+      scrolling and zooming jump instantly.
+    - Config fields: UIAnimations, UIAnimationSpeed, UIMotionBlur, SmoothScrolling, SmoothScrollMS,
+      ScrollWheelSensitivity, SmoothZooming, SmoothZoomMS, ZoomWheelSensitivity, ZoomAroundCursor.
+      Saved and loaded in the configuration file.
+    - Preferences > Animations page: Enable UI Animations, Animation Speed, Motion Blur (UI
+      Motion); Smooth Scrolling, Scroll Smoothing, Scroll Speed; Smooth Zooming, Zoom Smoothing,
+      Zoom Speed, Zoom Around Mouse Pointer (Scrolling and Zooming).
+    - ui/fluidmotion.cpp/.h now respects animation speed, blur strength and the enable switch,
+      scales remaining-distance duration on retarget, and exposes Opacity()/SetAppearProgress().
+      Menus fade with the same settings. CollapsibleWidget reverses from its current height and
+      opacity, disconnects old finished handlers and avoids overlapping animations.
+    - Smooth wheel scrolling and cursor-anchored zoom added to TimelineWidget/Timeline,
+      Viewer waveform and ViewerContainer picture, EffectControls/KeyframeView, GraphView and
+      EffectsArea scrolling. Zoom buttons use the smooth path. Viewer picture zoom keeps scroll
+      position. Timeline smooth auto-scroll keeps repainting while animating.
+    - Playback snap fix: Viewer uses a monotonic QElapsedTimer and PreciseTimer; play_wake() now
+      carries the current playhead forward instead of resetting the clock while leaving
+      playhead_start stale, which made playback step back a frame.
+    - Files: ui/smoothmotion.cpp/.h (new), ui/fluidmotion.cpp/.h, ui/collapsiblewidget.cpp/.h,
+      ui/menu.cpp, global/config.cpp/.h, dialogs/preferencesdialog.cpp/.h, panels/timeline.cpp/.h,
+      ui/timelinewidget.cpp/.h, ui/timelineheader.cpp, panels/viewer.cpp/.h,
+      ui/viewerwidget.cpp, ui/viewercontainer.cpp/.h, panels/effectcontrols.cpp/.h,
+      ui/keyframeview.cpp/.h, ui/graphview.cpp/.h, CMakeLists.txt, olive.pro.
+
+41. Graph editor and keyframe view (December 2026)
+    - GraphEditor rebuilt (panels/grapheditor.cpp/.h, ui/graphview.cpp/.h): context header with
+      clip / effect / row name and keyframe count; Linear, Bezier, Hold and Ease In/Out buttons;
+      Fit Selection, Fit All and Reset View buttons; keyframe navigator; value bar with per-field
+      show/hide buttons and drag sliders; empty-state hints. Keyframe view/selection signals update
+      the buttons and stats.
+    - GraphView features: cached curve/key/segment painting, themed grid/axes/playhead/readout,
+      click curve to add key, drag keys and Bezier handles, marquee and Shift selection, middle-drag
+      pan, smooth pan/zoom with cursor anchor and Ctrl+wheel zoom, Shift/Ctrl handle constraints,
+      handle clamping allowing S-curves, arrow-key time/value nudging (Shift x10), 0/1/R/Esc
+      shortcuts, Fit/Reset/zoom methods, easing context menu (Ease In/Out, Sharp In/Out, Ease In,
+      Ease Out). Keyframe easing menu in KeyframeView also offers Sharp In/Out.
+    - KeyframeView draws keys in O(n) using a hash of key times and uses smooth cursor-anchored
+      zoom with the shared settings.
+    - Files: panels/grapheditor.cpp/.h, ui/graphview.cpp/.h, ui/keyframeview.cpp/.h,
+      ui/effectui.cpp/.h, ui/focusfilter.cpp, effects/effectfield.cpp/.h, effects/keyframe.cpp/.h.
+
+42. Timeline, viewer and panel improvements (December 2026)
+    - TimelineWidget: clip type badges and tooltips (Video, Audio, Image, Sequence, Text, Shape,
+      Solid, Camera, Null, Adjustment, 3D Transform, plus Parent name), cached base layer pixmap
+      with signature invalidation, themed selection/workarea overlays, range-select tool drawing,
+      smooth horizontal wheel scrolling and zoom. TimelineHeader caches its ruler pixmap, handles
+      range selection drags in the ruler and smooth wheel zoom; Timeline adds cursor-anchored zoom
+      scalar, smooth auto-scroll and parent restrictions.
+    - Range Select tool: new TIMELINE_TOOL_SELECT, range-select.svg icon, Tool > Range Select Tool
+      (R). Dragging in the timeline or ruler sets the work area In/Out via undoable
+      SetTimelineInOutCommand; zero-length drag clears the work area.
+    - Project panel: toolbar and icon controls spacing polished; Tree/Icon/List view buttons are
+      checkable and auto-exclusive, synced with the saved project view type.
+    - Viewer: playback clock/snap fix (above), waveform smooth scroll/zoom and cursor anchor,
+      timecode/end-frame caches, clip cache invalidation on sequence change, on-demand mipmaps only
+      when the displayed image is minified, precise playback timer.
+    - Files: ui/timelinewidget.cpp/.h, ui/timelineheader.cpp/.h, panels/timeline.cpp/.h,
+      ui/timelinetools.h, icons/range-select.svg, panels/project.cpp/.h, panels/viewer.cpp/.h,
+      ui/viewerwidget.cpp/.h, ui/viewercontainer.cpp/.h, ui/mainwindow.cpp/.h.
+
+43. Safety, compatibility and build fixes (December 2026)
+    - EffectField gained a mutex guarding values and keyframes; EffectField lookups and undo
+      commands lock it, undo/redo of field values stores the effect field, and invalid/NaN
+      timecodes return safe values. Keyframe interpolation guards against empty/out-of-range arrays.
+    - Parenting: Clip Properties and timeline Parent menu offer only tracks above and below the
+      selected clip's track; track_is_adjacent_to_selection() keeps an existing parent available
+      and cycle checks reject self/descendant parents.
+    - Project loading (project/loadthread.cpp): accepts wrapped sequences/footage/folders and older
+      flat project XML, fixes progress divide-by-zero, and only opens a sequence when open="1".
+    - CPU image effects in Clip read actual frame width/height/stride (including padded linesize)
+      and call Effect::process_image; added empty base implementation and Frei0r stub. Plain image
+      and OFX effects are deferred until after the clip Transform when sequence-space rendering is
+      available; nested sequences keep the normal chain.
+    - Timeline timecode effect prepend text, copy_for_render() parent/transition preservation,
+      OFX API headers under include/openfx (BSD-3-Clause), FreeType build dependency in CI and
+      CMake/qmake source lists updated for all new files.
+    - Files: effects/effectfield.cpp/.h, undo/undo.cpp/.h, timeline/clip.cpp/.h, timeline/sequence.cpp/.h,
+      project/loadthread.cpp, dialogs/clippropertiesdialog.cpp, effects/internal/timecodeeffect.cpp,
+      effects/internal/frei0reffect.cpp/.h, effects/effect.cpp/.h, rendering/renderfunctions.cpp/.h,
+      include/openfx/*, CMakeLists.txt, olive.pro, .github/workflows/build.yml.

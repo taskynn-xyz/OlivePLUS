@@ -21,7 +21,9 @@
 #include "sequence.h"
 
 #include <QCoreApplication>
+#include <QHash>
 
+#include "effects/transition.h"
 #include "panels/panels.h"
 #include "global/debug.h"
 
@@ -60,6 +62,88 @@ SequencePtr Sequence::copy() {
 
   // copy all of the sequence's markers
   s->markers = markers;
+
+  return s;
+}
+
+SequencePtr Sequence::copy_for_render() {
+  SequencePtr s = copy();
+
+  // map each original clip to its copy so parent links and shared transitions stay connected
+  QHash<Clip*, Clip*> clip_map;
+  for (int i=0;i<clips.size();i++) {
+    Clip* original = clips.at(i).get();
+    ClipPtr copied = s->clips.at(i);
+    if (original != nullptr && copied != nullptr) {
+      clip_map.insert(original, copied.get());
+    }
+  }
+
+  // preserve parent links
+  for (int i=0;i<clips.size();i++) {
+    Clip* original = clips.at(i).get();
+    ClipPtr copied = s->clips.at(i);
+    if (original != nullptr && copied != nullptr && original->parent() != nullptr) {
+      Clip* mapped_parent = clip_map.value(original->parent(), nullptr);
+      if (mapped_parent != nullptr) {
+        copied->set_parent(mapped_parent);
+      }
+    }
+  }
+
+  // copy transitions, keeping shared transitions shared between the two copied clips
+  QHash<Transition*, TransitionPtr> transition_map;
+  for (int i=0;i<clips.size();i++) {
+    Clip* original = clips.at(i).get();
+    ClipPtr copied = s->clips.at(i);
+    if (original == nullptr || copied == nullptr) {
+      continue;
+    }
+
+    TransitionPtr original_opening = original->opening_transition;
+    if (original_opening != nullptr) {
+      Transition* key = original_opening.get();
+      TransitionPtr copied_transition = transition_map.value(key);
+      if (copied_transition == nullptr) {
+        Clip* primary = clip_map.value(key->parent_clip, nullptr);
+        Clip* secondary = (key->secondary_clip != nullptr)
+            ? clip_map.value(key->secondary_clip, nullptr)
+            : nullptr;
+        if (primary == nullptr) {
+          primary = copied.get();
+        }
+        copied_transition = key->copy(primary, secondary);
+        if (copied_transition != nullptr) {
+          key->copy_field_keyframes(copied_transition);
+          copied_transition->SetEnabled(key->IsEnabled());
+          transition_map.insert(key, copied_transition);
+        }
+      }
+      copied->opening_transition = copied_transition;
+    }
+
+    TransitionPtr original_closing = original->closing_transition;
+    if (original_closing != nullptr) {
+      Transition* key = original_closing.get();
+      TransitionPtr copied_transition = transition_map.value(key);
+      if (copied_transition == nullptr) {
+        Clip* primary = clip_map.value(key->parent_clip, nullptr);
+        Clip* secondary = (key->secondary_clip != nullptr)
+            ? clip_map.value(key->secondary_clip, nullptr)
+            : nullptr;
+        if (primary == nullptr) {
+          primary = copied.get();
+        }
+        copied_transition = key->copy(primary, secondary);
+        if (copied_transition != nullptr) {
+          key->copy_field_keyframes(copied_transition);
+          copied_transition->SetEnabled(key->IsEnabled());
+          transition_map.insert(key, copied_transition);
+        }
+      }
+      copied->closing_transition = copied_transition;
+    }
+  }
 
   return s;
 }

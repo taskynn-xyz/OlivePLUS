@@ -115,6 +115,9 @@ private:
   QSlider* icon_size_slider;
   QPushButton* directory_up;
   QLineEdit* toolbar_search;
+  QPushButton* toolbar_tree_view;
+  QPushButton* toolbar_icon_view;
+  QPushButton* toolbar_list_view;
 
   QWidget* toolbar_widget;
   SourceTable* tree_view;

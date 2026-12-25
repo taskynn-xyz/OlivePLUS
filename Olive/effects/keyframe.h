@@ -65,7 +65,10 @@ enum KeyframeEasing {
   KEYFRAME_EASING_IN,
 
   /** Slow departure, constant-speed arrival. */
-  KEYFRAME_EASING_OUT
+  KEYFRAME_EASING_OUT,
+
+  /** Strong ease in and out: flat ends and a very fast change in the middle. */
+  KEYFRAME_EASING_SHARP_IN_OUT
 };
 
 void delete_keyframes(QVector<EffectField *> &selected_key_fields, QVector<int> &selected_keys);

@@ -63,6 +63,8 @@ Config::Config()
     upcoming_queue_size(0.5),
     upcoming_queue_type(olive::FRAME_QUEUE_TYPE_SECONDS),
     playback_quality(1),
+    playback_cache_ram_mb(512),
+    playback_cache_disk_mb(2048),
     loop(false),
     seek_also_selects(false),
     auto_seek_to_beginning(true),
@@ -82,7 +84,17 @@ Config::Config()
     default_sequence_framerate(29.97),
     default_sequence_audio_frequency(48000),
     default_sequence_audio_channel_layout(3),
-    locked_panels(false)
+    locked_panels(false),
+    ui_animations(true),
+    ui_animation_speed(1.0),
+    ui_motion_blur(1.0),
+    smooth_scrolling(true),
+    smooth_scroll_ms(220),
+    scroll_wheel_sensitivity(1.0),
+    smooth_zooming(true),
+    smooth_zoom_ms(180),
+    zoom_wheel_sensitivity(1.0),
+    zoom_around_cursor(true)
 {}
 
 int Config::playback_divider() const {
@@ -197,6 +209,12 @@ void Config::load(QString path) {
         } else if (stream.name() == "PlaybackQuality") {
           stream.readNext();
           playback_quality = qMax(1, stream.text().toInt());
+        } else if (stream.name() == "PlaybackCacheRamMB") {
+          stream.readNext();
+          playback_cache_ram_mb = qMax(0, stream.text().toInt());
+        } else if (stream.name() == "PlaybackCacheDiskMB") {
+          stream.readNext();
+          playback_cache_disk_mb = qMax(0, stream.text().toInt());
         } else if (stream.name() == "Loop") {
           stream.readNext();
           loop = (stream.text() == "1");
@@ -271,6 +289,36 @@ void Config::load(QString path) {
         } else if (stream.name() == "LockedPanels") {
           stream.readNext();
           locked_panels = (stream.text() == "1");
+        } else if (stream.name() == "UIAnimations") {
+          stream.readNext();
+          ui_animations = (stream.text() == "1");
+        } else if (stream.name() == "UIAnimationSpeed") {
+          stream.readNext();
+          ui_animation_speed = qBound(0.25, stream.text().toDouble(), 3.0);
+        } else if (stream.name() == "UIMotionBlur") {
+          stream.readNext();
+          ui_motion_blur = qBound(0.0, stream.text().toDouble(), 2.0);
+        } else if (stream.name() == "SmoothScrolling") {
+          stream.readNext();
+          smooth_scrolling = (stream.text() == "1");
+        } else if (stream.name() == "SmoothScrollMS") {
+          stream.readNext();
+          smooth_scroll_ms = qBound(30, stream.text().toInt(), 1000);
+        } else if (stream.name() == "ScrollWheelSensitivity") {
+          stream.readNext();
+          scroll_wheel_sensitivity = qBound(0.25, stream.text().toDouble(), 3.0);
+        } else if (stream.name() == "SmoothZooming") {
+          stream.readNext();
+          smooth_zooming = (stream.text() == "1");
+        } else if (stream.name() == "SmoothZoomMS") {
+          stream.readNext();
+          smooth_zoom_ms = qBound(30, stream.text().toInt(), 1000);
+        } else if (stream.name() == "ZoomWheelSensitivity") {
+          stream.readNext();
+          zoom_wheel_sensitivity = qBound(0.25, stream.text().toDouble(), 3.0);
+        } else if (stream.name() == "ZoomAroundCursor") {
+          stream.readNext();
+          zoom_around_cursor = (stream.text() == "1");
         }
       }
     }
@@ -326,6 +374,8 @@ void Config::save(QString path) {
   stream.writeTextElement("UpcomingFrameQueueSize", QString::number(upcoming_queue_size));
   stream.writeTextElement("UpcomingFrameQueueType", QString::number(upcoming_queue_type));
   stream.writeTextElement("PlaybackQuality", QString::number(playback_quality));
+  stream.writeTextElement("PlaybackCacheRamMB", QString::number(playback_cache_ram_mb));
+  stream.writeTextElement("PlaybackCacheDiskMB", QString::number(playback_cache_disk_mb));
   stream.writeTextElement("Loop", QString::number(loop));
   stream.writeTextElement("SeekAlsoSelects", QString::number(seek_also_selects));
   stream.writeTextElement("AutoSeekToBeginning", QString::number(auto_seek_to_beginning));
@@ -350,6 +400,16 @@ void Config::save(QString path) {
   stream.writeTextElement("DefaultSequenceAudioFrequency", QString::number(default_sequence_audio_frequency));
   stream.writeTextElement("DefaultSequenceAudioLayout", QString::number(default_sequence_audio_channel_layout));
   stream.writeTextElement("LockedPanels", QString::number(locked_panels));
+  stream.writeTextElement("UIAnimations", QString::number(ui_animations));
+  stream.writeTextElement("UIAnimationSpeed", QString::number(ui_animation_speed));
+  stream.writeTextElement("UIMotionBlur", QString::number(ui_motion_blur));
+  stream.writeTextElement("SmoothScrolling", QString::number(smooth_scrolling));
+  stream.writeTextElement("SmoothScrollMS", QString::number(smooth_scroll_ms));
+  stream.writeTextElement("ScrollWheelSensitivity", QString::number(scroll_wheel_sensitivity));
+  stream.writeTextElement("SmoothZooming", QString::number(smooth_zooming));
+  stream.writeTextElement("SmoothZoomMS", QString::number(smooth_zoom_ms));
+  stream.writeTextElement("ZoomWheelSensitivity", QString::number(zoom_wheel_sensitivity));
+  stream.writeTextElement("ZoomAroundCursor", QString::number(zoom_around_cursor));
 
   stream.writeEndElement(); // configuration
   stream.writeEndDocument(); // doc

@@ -16,5 +16,7 @@
 #include "fields/fontfield.h"
 #include "fields/labelfield.h"
 #include "fields/stringfield.h"
+#include "fields/variableaxesfield.h"
+#include "fields/maskpathfield.h"
 
 #endif // EFFECTFIELDS_H

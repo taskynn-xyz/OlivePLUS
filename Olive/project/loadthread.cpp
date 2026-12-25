@@ -181,7 +181,7 @@ void LoadThread::read_next_start_element(QXmlStreamReader &stream) {
 void LoadThread::update_current_element_count(QXmlStreamReader &stream) {
   if (is_element(stream)) {
     current_element_count++;
-    report_progress((current_element_count * 100) / total_element_count);
+    report_progress(qMin(100, (current_element_count * 100) / qMax(1, total_element_count)));
   }
 }
 
@@ -237,9 +237,9 @@ bool LoadThread::load_worker(QFile& f, QXmlStreamReader& stream, int type) {
   int proj_version = olive::kSaveVersion;
 
   while (!stream.atEnd() && !cancelled_) {
-    read_next_start_element(stream);
-    if (stream.name() == root_search) {
-      if (type == LOAD_TYPE_VERSION) {
+    read_next(stream);
+    if (type == LOAD_TYPE_VERSION) {
+      if (stream.name() == root_search && stream.isStartElement()) {
         proj_version = stream.readElementText().toInt();
         if (proj_version < olive::kMinimumSaveVersion || proj_version > olive::kSaveVersion) {
           show_message(
@@ -252,14 +252,18 @@ bool LoadThread::load_worker(QFile& f, QXmlStreamReader& stream, int type) {
             return false;
           }
         }
-      } else if (type == LOAD_TYPE_URL) {
+        break;
+      }
+    } else if (type == LOAD_TYPE_URL) {
+      if (stream.name() == root_search && stream.isStartElement()) {
         internal_proj_url = stream.readElementText();
         internal_proj_dir = QFileInfo(internal_proj_url).absoluteDir();
-      } else {
-        while (!cancelled_ && !stream.atEnd() && !(stream.name() == root_search && stream.isEndElement())) {
-          read_next(stream);
-          if (stream.name() == child_search && stream.isStartElement()) {
-            switch (type) {
+        break;
+      }
+    } else if (stream.name() == child_search && stream.isStartElement()) {
+      // Accept both the wrapped layout (<sequences><sequence>...) and older
+      // projects that put <sequence>, <footage> and <folder> directly under <project>.
+      switch (type) {
             case MEDIA_TYPE_FOLDER:
             {
               MediaPtr folder = panel_project->create_folder_internal(nullptr);
@@ -409,7 +413,7 @@ bool LoadThread::load_worker(QFile& f, QXmlStreamReader& stream, int type) {
                 } else if (attr.name() == "alayout") {
                   s->audio_layout = attr.value().toInt();
                 } else if (attr.name() == "open") {
-                  open_seq = s;
+                  if (attr.value() == "1") open_seq = s;
                 } else if (attr.name() == "workarea") {
                   s->using_workarea = (attr.value() == "1");
                 } else if (attr.name() == "workareaIn") {
@@ -610,13 +614,8 @@ bool LoadThread::load_worker(QFile& f, QXmlStreamReader& stream, int type) {
             }
               break;
             }
-          }
-        }
-        if (cancelled_) return false;
       }
-      break;
     }
-  }
   return !cancelled_;
 }
 

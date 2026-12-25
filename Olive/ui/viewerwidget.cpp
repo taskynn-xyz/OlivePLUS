@@ -58,6 +58,7 @@ extern "C" {
 #include "rendering/renderthread.h"
 #include "ui/viewerwindow.h"
 #include "ui/menu.h"
+#include "ui/smoothmotion.h"
 #include "mainwindow.h"
 
 ViewerWidget::ViewerWidget(QWidget *parent) :
@@ -69,7 +70,9 @@ ViewerWidget::ViewerWidget(QWidget *parent) :
   gizmos(nullptr),
   selected_gizmo(nullptr),
   x_scroll(0),
-  y_scroll(0)
+  y_scroll(0),
+  mipmap_texture_(0),
+  mipmap_valid_(false)
 {
   setMouseTracking(true);
   setFocusPolicy(Qt::ClickFocus);
@@ -170,6 +173,8 @@ void ViewerWidget::save_frame() {
 }
 
 void ViewerWidget::queue_repaint() {
+  // a newly rendered frame replaces the texture contents, so its mip chain must be rebuilt
+  mipmap_valid_ = false;
   update();
 }
 
@@ -193,18 +198,14 @@ void ViewerWidget::set_custom_zoom() {
                                      tr("Set Custom Zoom Value:"),
                                      container->zoom*100, 0, 2147483647, 2, &ok);
   if (ok) {
-    container->fit = false;
-    container->zoom = d*0.01;
-    container->adjust();
+    container->set_zoom_value(d * 0.01);
   }
 }
 
 void ViewerWidget::set_menu_zoom(QAction* action) {
   const QVariant& data = action->data();
   if (!data.isNull()) {
-    container->fit = false;
-    container->zoom = data.toDouble();
-    container->adjust();
+    container->set_zoom_value(data.toDouble());
   }
 }
 
@@ -238,6 +239,10 @@ RenderThread *ViewerWidget::get_renderer() {
   return renderer;
 }
 
+QOpenGLContext* ViewerWidget::get_share_context() {
+  return context();
+}
+
 void ViewerWidget::set_scroll(double x, double y) {
   x_scroll = x;
   y_scroll = y;
@@ -250,6 +255,8 @@ void ViewerWidget::seek_from_click(int x) {
 
 void ViewerWidget::context_destroy() {
   makeCurrent();
+  mipmap_valid_ = false;
+  mipmap_texture_ = 0;
   if (viewer->seq != nullptr) {
     close_active_clips(viewer->seq.get());
   }
@@ -263,6 +270,12 @@ EffectGizmo* ViewerWidget::get_gizmo_from_mouse(int x, int y) {
     QPoint mouse_pos(qRound(x*multiplier), qRound((height()-y)*multiplier));
     int dot_size = 2 * qRound(GIZMO_DOT_SIZE * multiplier);
     int target_size = 2 * qRound(GIZMO_TARGET_SIZE * multiplier);
+    for (int i=0;i<gizmos->gizmo_count();i++) {
+      EffectGizmo* g = gizmos->gizmo(i);
+      if (g->get_type() == GIZMO_TYPE_BEZIER) {
+        g->selected_point = -1;
+      }
+    }
     for (int i=0;i<gizmos->gizmo_count();i++) {
       EffectGizmo* g = gizmos->gizmo(i);
 
@@ -288,6 +301,27 @@ EffectGizmo* ViewerWidget::get_gizmo_from_mouse(int x, int y) {
           return g;
         }
         break;
+      case GIZMO_TYPE_BEZIER:
+      {
+        int nearest = -1;
+        long long nearest_dist = 0;
+        for (int p=0;p<g->screen_pos.size();p++) {
+          const long long dx = mouse_pos.x() - g->screen_pos.at(p).x();
+          const long long dy = mouse_pos.y() - g->screen_pos.at(p).y();
+          if (qAbs(dx) <= dot_size && qAbs(dy) <= dot_size) {
+            const long long dist = dx*dx + dy*dy;
+            if (nearest < 0 || dist < nearest_dist) {
+              nearest = p;
+              nearest_dist = dist;
+            }
+          }
+        }
+        if (nearest >= 0) {
+          g->selected_point = nearest;
+          return g;
+        }
+        break;
+      }
       }
     }
   }
@@ -367,6 +401,23 @@ void ViewerWidget::mouseReleaseEvent(QMouseEvent *event) {
 }
 
 void ViewerWidget::wheelEvent(QWheelEvent *event) {
+  if (event->modifiers() & Qt::ControlModifier) {
+    int delta = event->angleDelta().y();
+    if (delta == 0) {
+      delta = -event->angleDelta().x();
+    }
+    if (delta != 0 && viewer != nullptr) {
+      const double exponent = double(delta) / 120.0 * olive::ui::ZoomWheelSensitivity();
+      viewer->zoom_by(qPow(1.25, exponent), event->pos().x());
+    }
+    event->accept();
+    return;
+  }
+  if (waveform && viewer != nullptr) {
+    viewer->scroll_waveform_from_wheel(event);
+    event->accept();
+    return;
+  }
   container->parseWheelEvent(event);
 }
 
@@ -509,6 +560,57 @@ void ViewerWidget::draw_gizmos() {
       glVertex3f(g->screen_pos[0].x(), g->screen_pos[0].y(), gizmo_z);
       glEnd();
       break;
+    case GIZMO_TYPE_BEZIER:
+    {
+      const int point_count = g->get_point_count();
+      const int anchor_count = point_count / 3;
+      if (anchor_count < 1) break;
+
+      // draw handle lines from each anchor to its incoming/outgoing handle
+      glBegin(GL_LINES);
+      for (int k=0;k<anchor_count;k++) {
+        const QPoint& anchor = g->screen_pos.at(k*3);
+        const QPoint& in_handle = g->screen_pos.at((k*3)+1);
+        const QPoint& out_handle = g->screen_pos.at((k*3)+2);
+        glVertex3f(anchor.x(), anchor.y(), gizmo_z);
+        glVertex3f(in_handle.x(), in_handle.y(), gizmo_z);
+        glVertex3f(anchor.x(), anchor.y(), gizmo_z);
+        glVertex3f(out_handle.x(), out_handle.y(), gizmo_z);
+      }
+      glEnd();
+
+      // draw the closed cubic Bezier curves
+      glBegin(GL_LINE_STRIP);
+      for (int k=0;k<anchor_count;k++) {
+        const int next = (k+1) % anchor_count;
+        const QPoint& p0 = g->screen_pos.at(k*3);
+        const QPoint& c1 = g->screen_pos.at((k*3)+2);
+        const QPoint& c2 = g->screen_pos.at((next*3)+1);
+        const QPoint& p3 = g->screen_pos.at(next*3);
+        const int steps = 16;
+        for (int s=0;s<=steps;s++) {
+          const double t = double(s) / double(steps);
+          const double mt = 1.0 - t;
+          const double x = (mt*mt*mt*p0.x()) + (3.0*mt*mt*t*c1.x()) + (3.0*mt*t*t*c2.x()) + (t*t*t*p3.x());
+          const double y = (mt*mt*mt*p0.y()) + (3.0*mt*mt*t*c1.y()) + (3.0*mt*t*t*c2.y()) + (t*t*t*p3.y());
+          glVertex3f(x, y, gizmo_z);
+        }
+      }
+      glEnd();
+
+      // draw anchors (bigger) and handles (smaller)
+      glBegin(GL_QUADS);
+      for (int k=0;k<anchor_count*3;k++) {
+        const double size = (k % 3 == 0) ? dot_size : (dot_size * 0.65);
+        const QPoint& p = g->screen_pos.at(k);
+        glVertex3f(p.x()-size, p.y()-size, gizmo_z);
+        glVertex3f(p.x()+size, p.y()-size, gizmo_z);
+        glVertex3f(p.x()+size, p.y()+size, gizmo_z);
+        glVertex3f(p.x()-size, p.y()+size, gizmo_z);
+      }
+      glEnd();
+      break;
+    }
     case GIZMO_TYPE_TARGET: // draw target
       glBegin(GL_LINES);
       glVertex3f(g->screen_pos[0].x()-target_size, g->screen_pos[0].y()-target_size, gizmo_z);
@@ -563,10 +665,22 @@ void ViewerWidget::paintGL() {
 
     glBindTexture(GL_TEXTURE_2D, tex);
 
-    // Only the displayed frame gets a mip chain (the render pipeline itself samples 1:1), which keeps
-    // the downscaled preview smooth without regenerating mipmaps for every effect pass.
-    context()->functions()->glGenerateMipmap(GL_TEXTURE_2D);
-    context()->functions()->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    // Build a mip chain only when the preview is smaller than the texture. At 100% or larger,
+    // linear filtering is enough and the mipmap pass would be wasted GPU work. Once built, the
+    // chain is reused until a new frame arrives.
+    const int tex_width = qMax(1, viewer->seq->width / qMax(1, olive::CurrentConfig.playback_divider()));
+    const double displayed_width = double(viewer->seq->width) * container->zoom;
+    const bool minified = displayed_width > 0.0 && displayed_width + 0.5 < double(tex_width);
+    if (minified) {
+      if (!mipmap_valid_ || mipmap_texture_ != tex) {
+        context()->functions()->glGenerateMipmap(GL_TEXTURE_2D);
+        mipmap_texture_ = tex;
+        mipmap_valid_ = true;
+      }
+      context()->functions()->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    } else {
+      context()->functions()->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    }
     context()->functions()->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
     glBegin(GL_QUADS);

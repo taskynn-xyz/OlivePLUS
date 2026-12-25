@@ -31,6 +31,7 @@ class Effect;
 class EffectRow;
 class EffectField;
 class TimelineHeader;
+namespace olive { namespace ui { class SmoothScalar; } }
 
 class KeyframeView : public QWidget {
   Q_OBJECT
@@ -40,6 +41,7 @@ public:
   void SetEffects(const QVector<EffectUI*>& open_effects);
 
   void delete_selected_keyframes();
+  void zoom_by(double factor, int anchor_x = -1);
 
   TimelineHeader* header;
 
@@ -82,6 +84,11 @@ private:
 
   int x_scroll;
   int y_scroll;
+
+  olive::ui::SmoothScalar* zoom_motion_;
+  int zoom_anchor_x_;
+  double zoom_anchor_content_x_;
+  void apply_zoom_animated(double new_zoom);
 
   void update_keys();
 private slots:

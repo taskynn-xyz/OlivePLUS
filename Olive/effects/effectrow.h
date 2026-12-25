@@ -136,6 +136,24 @@ public:
   const QString& name();
 
   /**
+   * @brief Set a collapsible UI section for this row (used by OFX groups and pages)
+   *
+   * An empty name places the row in the effect's main area. Rows with the same name share one
+   * collapsible section in the Effects tab.
+   */
+  void SetSection(const QString& name, bool open = true);
+
+  /**
+   * @brief Name of the row's UI section, or an empty string when the row is not in a section
+   */
+  const QString& Section();
+
+  /**
+   * @brief Whether the row's section should start expanded
+   */
+  bool SectionOpen();
+
+  /**
    * @brief Get whether this row is keyframing or not
    *
    * @return True if this row is keyframing.
@@ -257,6 +275,9 @@ private:
    * get freed automatically.
    */
   QVector<EffectField*> fields_;
+
+  QString section_;
+  bool section_open_;
 };
 
 #endif // EFFECTROW_H

@@ -33,6 +33,7 @@ public:
   Sequence();
   ~Sequence();
   SequencePtr copy();
+  SequencePtr copy_for_render();
   QString name;
   void getTrackLimits(int* video_tracks, int* audio_tracks);
   long getEndFrame();

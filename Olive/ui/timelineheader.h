@@ -23,8 +23,10 @@
 
 #include <QWidget>
 #include <QFontMetrics>
+#include <QPixmap>
 class Viewer;
 class QScrollBar;
+class QWheelEvent;
 
 bool center_scroll_to_playhead(QScrollBar* bar, double zoom, long playhead);
 
@@ -57,10 +59,13 @@ protected:
 	void mousePressEvent(QMouseEvent*);
 	void mouseMoveEvent(QMouseEvent*);
 	void mouseReleaseEvent(QMouseEvent*);
+	void wheelEvent(QWheelEvent* event) override;
 	void focusOutEvent(QFocusEvent*);
 
 private:
 	void update_parents();
+	void draw_ruler_cache();
+	quint64 compute_ruler_signature() const;
 
 	bool dragging;
 
@@ -93,7 +98,12 @@ private:
 	int height_actual;
 	bool text_enabled;
 
+	QPixmap ruler_cache_;
+	quint64 ruler_signature_;
+	bool ruler_cache_valid_;
+
 signals:
+	void wheel_zoom(double factor, int anchor_x);
 };
 
 #endif // TIMELINEHEADER_H

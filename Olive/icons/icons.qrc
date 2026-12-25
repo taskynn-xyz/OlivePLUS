@@ -54,5 +54,9 @@
         <file>justify-center.svg</file>
         <file>bold.svg</file>
         <file>listview.svg</file>
+        <file>chevron-down-dark.svg</file>
+        <file>chevron-down-light.svg</file>
+        <file>check.svg</file>
+        <file>range-select.svg</file>
     </qresource>
 </RCC>

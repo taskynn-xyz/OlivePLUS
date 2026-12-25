@@ -23,6 +23,8 @@
 #include <QColorDialog>
 #include <QString>
 
+#include "ui/styling.h"
+
 ColorButton::ColorButton(QWidget *parent)
   : QPushButton(parent), color(Qt::white) {
   set_button_color();
@@ -45,14 +47,16 @@ void ColorButton::set_button_color() {
   // the current colour.
   const QColor border = (color.lightness() > 127) ? color.darker(140) : color.lighter(160);
 
+  const QString accent = olive::styling::CurrentTheme().accent.name();
+
   setStyleSheet(QString("QPushButton {"
                         " background-color: rgba(%1, %2, %3, %4);"
                         " border: 1px solid %5;"
-                        " border-radius: 3px;"
+                        " border-radius: 4px;"
                         " min-height: 18px;"
                         "}"
                         "QPushButton:hover {"
-                        " border: 1px solid #0078d4;"
+                        " border: 1px solid %6;"
                         "}"
                         "QPushButton:disabled {"
                         " background-color: rgba(%1, %2, %3, 60);"
@@ -61,7 +65,8 @@ void ColorButton::set_button_color() {
                 .arg(color.green())
                 .arg(color.blue())
                 .arg(color.alpha() / 255.0, 0, 'f', 3)
-                .arg(border.name()));
+                .arg(border.name())
+                .arg(accent));
 }
 
 void ColorButton::open_dialog() {

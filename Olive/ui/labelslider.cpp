@@ -60,7 +60,10 @@ void LabelSlider::SetFrameRate(double d) {
 
 void LabelSlider::SetDecimalPlaces(int places)
 {
-  decimal_places = places;
+  decimal_places = qBound(0, places, 10);
+  if (set || !text().isEmpty()) {
+    setText(ValueToString());
+  }
 }
 
 void LabelSlider::SetDisplayType(const DisplayType& type) {
@@ -70,15 +73,26 @@ void LabelSlider::SetDisplayType(const DisplayType& type) {
 
 void LabelSlider::SetValue(double v) {
   set = true;
-  if (!qFuzzyCompare(v, internal_value)) {
-    if (min_enabled && v < min_value) {
-      internal_value = min_value;
-    } else if (max_enabled && v > max_value) {
-      internal_value = max_value;
-    } else {
-      internal_value = v;
-    }
 
+  double new_value = v;
+  if (min_enabled && new_value < min_value) {
+    new_value = min_value;
+  }
+  if (max_enabled && new_value > max_value) {
+    new_value = max_value;
+  }
+
+  bool same = false;
+  if (qIsNaN(new_value) || qIsNaN(internal_value)) {
+    same = qIsNaN(new_value) && qIsNaN(internal_value);
+  } else if (qIsInf(new_value) || qIsInf(internal_value)) {
+    same = (new_value == internal_value);
+  } else {
+    same = qAbs(new_value - internal_value) <= 1e-12 * qMax(1.0, qMax(qAbs(new_value), qAbs(internal_value)));
+  }
+
+  if (!same) {
+    internal_value = new_value;
     setText(ValueToString());
   }
 }
@@ -115,20 +129,34 @@ QString LabelSlider::ValueToString() {
       return db_str;
     }
     default:
-      return QString::number(v, 'f', decimal_places);
+    {
+      QString s = QString::number(v, 'f', decimal_places);
+      // Avoid showing "-0" or "-0.00" for tiny negative values that round to zero.
+      if (s.startsWith(QLatin1Char('-'))) {
+        bool only_zero = true;
+        for (int i = 1; i < s.size(); i++) {
+          const QChar c = s.at(i);
+          if (c != QLatin1Char('0') && c != QLatin1Char('.')) {
+            only_zero = false;
+            break;
+          }
+        }
+        if (only_zero) {
+          s.remove(0, 1);
+        }
+      }
+      return s;
+    }
     }
   }
 }
 
 void LabelSlider::SetColor(QString c) {
+  const olive::styling::Theme theme = olive::styling::CurrentTheme();
   if (c.isEmpty()) {
-    if (olive::styling::UseDarkIcons()) {
-      c = "#0080ff";
-    } else {
-      c = "#ffc000";
-    }
+    c = theme.accent.name();
   }
-  setStyleSheet("QLabel{color:" + c + ";text-decoration:underline;}QLabel:disabled{color:#808080;}");
+  setStyleSheet("QLabel{color:" + c + ";text-decoration:underline;}QLabel:disabled{color:" + theme.disabled_text.name() + ";}");
 }
 
 double LabelSlider::value() {
@@ -138,19 +166,33 @@ double LabelSlider::value() {
 void LabelSlider::SetDefault(double v) {
   default_value = v;
   if (!set) {
-    SetValue(v);
-    set = false;
+    internal_value = v;
+    if (min_enabled && internal_value < min_value) {
+      internal_value = min_value;
+    }
+    if (max_enabled && internal_value > max_value) {
+      internal_value = max_value;
+    }
+    setText(ValueToString());
   }
 }
 
 void LabelSlider::SetMinimum(double v) {
   min_value = v;
   min_enabled = true;
+  if (set && !qIsNaN(internal_value) && internal_value < min_value) {
+    internal_value = min_value;
+    setText(ValueToString());
+  }
 }
 
 void LabelSlider::SetMaximum(double v) {
   max_value = v;
   max_enabled = true;
+  if (set && !qIsNaN(internal_value) && internal_value > max_value) {
+    internal_value = max_value;
+    setText(ValueToString());
+  }
 }
 
 void LabelSlider::mousePressEvent(QMouseEvent *ev) {
@@ -216,12 +258,21 @@ void LabelSlider::mouseMoveEvent(QMouseEvent* event) {
     if (display_type == Decibel) {
       // we move in terms of dB for decibel display
 
-      new_value = db_to_amplitude(amplitude_to_db(internal_value) + diff);
+      double db = amplitude_to_db(internal_value);
+      if (!qIsFinite(db)) {
+        db = -96.0;
+      }
+      db = qBound(-300.0, db + diff, 300.0);
+      new_value = db_to_amplitude(db);
 
     } else {
       // for most display types, just add the mouse difference
 
       new_value = internal_value + diff;
+    }
+
+    if (!qIsFinite(new_value)) {
+      new_value = internal_value;
     }
 
     // set internal value
@@ -297,6 +348,9 @@ void LabelSlider::ShowDialog()
   // specific value
 
   double d = internal_value;
+  if (qIsNaN(d)) {
+    d = qIsNaN(default_value) ? 0.0 : default_value;
+  }
 
   if (display_type == FrameNumber) {
 
@@ -316,28 +370,37 @@ void LabelSlider::ShowDialog()
   } else {
 
     // ask the user to enter a normal number value
-    bool ok;
+    bool ok = false;
 
-    // value to show
-    double shown_value = internal_value;
+    double shown_value = d;
+    double shown_minimum_value = min_enabled ? min_value : double(INT_MIN);
+    double shown_maximum_value = max_enabled ? max_value : double(INT_MAX);
+
     if (display_type == Percent) {
-      shown_value *= 100;
+      shown_value *= 100.0;
+      shown_minimum_value = min_enabled ? min_value * 100.0 : double(INT_MIN);
+      shown_maximum_value = max_enabled ? max_value * 100.0 : double(INT_MAX);
     } else if (display_type == Decibel) {
-      shown_value = amplitude_to_db(shown_value);
+      shown_value = amplitude_to_db(d);
+      if (!qIsFinite(shown_value) || shown_value < -96.0) {
+        shown_value = -96.0;
+      }
+      shown_minimum_value = (min_enabled && min_value > 0.0)
+          ? amplitude_to_db(min_value) : -96.0;
+      shown_maximum_value = (max_enabled && max_value > 0.0)
+          ? amplitude_to_db(max_value) : double(INT_MAX);
     }
 
-    // set correct minimum value
-    double shown_minimum_value;
-    if (min_enabled) {
-      // if this field has a minimum value set, use it
-      shown_minimum_value = min_value;
-    } else if (display_type == Decibel) {
-      // minimum decibel amount is -96db
-      shown_minimum_value = -96;
-    } else {
-      // lowest possible minimum integer
-      shown_minimum_value = INT_MIN;
+    if (!qIsFinite(shown_minimum_value)) {
+      shown_minimum_value = double(INT_MIN);
     }
+    if (!qIsFinite(shown_maximum_value)) {
+      shown_maximum_value = double(INT_MAX);
+    }
+    if (shown_minimum_value > shown_maximum_value) {
+      qSwap(shown_minimum_value, shown_maximum_value);
+    }
+    shown_value = qBound(shown_minimum_value, shown_value, shown_maximum_value);
 
     // percentages are stored 0.0 - 1.0 but displayed as 0% - 100%
     d = QInputDialog::getDouble(
@@ -346,8 +409,8 @@ void LabelSlider::ShowDialog()
           tr("New value:"),
           shown_value,
           shown_minimum_value,
-          (max_enabled) ? max_value : INT_MAX,
-          decimal_places,
+          shown_maximum_value,
+          qBound(0, decimal_places, 10),
           &ok
           );
     if (!ok) return;
@@ -356,12 +419,22 @@ void LabelSlider::ShowDialog()
     if (display_type == Percent) {
       d *= 0.01;
     } else if (display_type == Decibel) {
+      if (!qIsFinite(d)) return;
       d = db_to_amplitude(d);
     }
+    if (!qIsFinite(d)) return;
   }
 
   // if the value actually changed, trigger a change event
-  if (!qFuzzyCompare(d, internal_value)) {
+  bool same = false;
+  if (qIsNaN(d) || qIsNaN(internal_value)) {
+    same = qIsNaN(d) && qIsNaN(internal_value);
+  } else if (qIsInf(d) || qIsInf(internal_value)) {
+    same = (d == internal_value);
+  } else {
+    same = qAbs(d - internal_value) <= 1e-12 * qMax(1.0, qMax(qAbs(d), qAbs(internal_value)));
+  }
+  if (!same) {
     SetValue(d);
     emit valueChanged(internal_value);
   }

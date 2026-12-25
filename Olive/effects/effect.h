@@ -58,6 +58,8 @@ struct EffectMeta {
   int internal;
   int type;
   int subtype;
+  // index of the plug-in in the OFX host registry (only used when internal == EFFECT_INTERNAL_OFX)
+  int ofx_index;
 };
 extern QVector<EffectMeta> effects;
 
@@ -137,6 +139,7 @@ enum EffectInternal {
   EFFECT_INTERNAL_TITLE,
   EFFECT_INTERNAL_SHAPE,
   EFFECT_INTERNAL_CAMERA,
+  EFFECT_INTERNAL_OFX,
   EFFECT_INTERNAL_COUNT
 };
 
@@ -238,7 +241,12 @@ public:
     // Run the shader pass after the rest of the clip's effects instead of at this effect's position
     // in the chain. Used by effects that need the fully composited clip texture (e.g. generator
     // clips, where the image is produced by a later effect).
-    PostShaderFlag    = 0x10
+    PostShaderFlag    = 0x10,
+
+    // CPU image effect driven by an OFX plug-in. The compositor reads the clip's current texture
+    // back, runs the plug-in and uploads the result (see process_ofx_effect() in
+    // rendering/renderfunctions.cpp).
+    OfxFlag           = 0x20
   };
   int Flags();
   void SetFlags(int flags);
@@ -257,7 +265,7 @@ public:
 
   const char* ffmpeg_filter;
 
-  virtual void process_image(double timecode, uint8_t* input, uint8_t* output, int size);
+  virtual void process_image(double timecode, uint8_t* input, uint8_t* output, int size, int width, int height, int stride);
   virtual void process_shader(double timecode, GLTextureCoords&, int iteration);
   virtual void process_coords(double timecode, GLTextureCoords& coords, int data);
 
@@ -285,9 +293,9 @@ public:
   virtual void process_audio(double timecode_start, double timecode_end, quint8* samples, int nb_bytes, int channel_count);
 
   virtual void gizmo_draw(double timecode, GLTextureCoords& coords);
-  void gizmo_move(EffectGizmo* sender, int x_movement, int y_movement, double timecode, bool done);
+  virtual void gizmo_move(EffectGizmo* sender, int x_movement, int y_movement, double timecode, bool done);
   void gizmo_world_to_screen();
-  bool are_gizmos_enabled();
+  virtual bool are_gizmos_enabled();
 
   template <typename T>
   T randomNumber()
