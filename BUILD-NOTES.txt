@@ -1,4 +1,4 @@
-OlivePLUS 1.1 (December 2026) - custom Windows x64 build
+OlivePLUS 1.1.1 (December 2026) - custom Windows x64 build
 ==========================================
 
 Local source modifications in this build
@@ -823,3 +823,16 @@ settings and cache inside this folder instead of %APPDATA%.
       project/loadthread.cpp, dialogs/clippropertiesdialog.cpp, effects/internal/timecodeeffect.cpp,
       effects/internal/frei0reffect.cpp/.h, effects/effect.cpp/.h, rendering/renderfunctions.cpp/.h,
       include/openfx/*, CMakeLists.txt, olive.pro, .github/workflows/build.yml.
+
+44. Collapse animation and Effect Controls layout fix (December 2026)
+    - CollapsibleWidget gained a clipping wrapper (clip_) with a fixed vertical size policy.
+      The animation caps clip_'s height and fades/blurs clip_, while contents keeps its natural
+      height (locked during animation) so rows do not reflow. SetExpanded uses one animation
+      path (hide InOutCubic, show OutCubic), ignores repeated requests for the same target and
+      starts from the current height/opacity when interrupted. title_bar has a fixed vertical
+      size policy.
+    - Bottom stretches added to the CollapsibleWidget contents layout, EffectUI outer layout,
+      EffectControls effect layouts and container layouts, so spare/stale height stays below
+      the content instead of stretching headers or effect rows. open_effect inserts new
+      effects before the trailing stretch.
+    - Files: ui/collapsiblewidget.cpp/.h, ui/effectui.cpp, panels/effectcontrols.cpp.

@@ -48,6 +48,7 @@ CollapsibleWidget::CollapsibleWidget(QWidget* parent) : QWidget(parent) {
   layout->setSpacing(0);
 
   title_bar = new CollapsibleWidgetHeader(this);
+  title_bar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
   title_bar->setFocusPolicy(Qt::ClickFocus);
   title_bar->setAutoFillBackground(true);
   title_bar_layout = new QHBoxLayout(title_bar);
@@ -75,6 +76,14 @@ CollapsibleWidget::CollapsibleWidget(QWidget* parent) : QWidget(parent) {
   set_button_icon(true);
 
   contents = nullptr;
+  clip_ = nullptr;
+}
+
+void CollapsibleWidget::reset_contents_height_lock() {
+  if (contents != nullptr) {
+    contents->setMinimumHeight(0);
+    contents->setMaximumHeight(QWIDGETSIZE_MAX);
+  }
 }
 
 void CollapsibleWidget::header_click(bool s, bool deselect) {
@@ -111,157 +120,127 @@ void CollapsibleWidget::SetExpanded(bool s)
     collapse_animation_ = nullptr;
   }
 
-  if (contents == nullptr) {
+  if (contents == nullptr || clip_ == nullptr) {
     expanded_ = s;
     set_button_icon(s);
     return;
   }
+
+  auto apply_final = [this](bool open, bool notify) {
+    reset_contents_height_lock();
+    olive::ui::FluidMotion::Clear(clip_);
+    clip_->setMaximumHeight(QWIDGETSIZE_MAX);
+    clip_->setVisible(open);
+    expanded_ = open;
+    set_button_icon(open);
+    if (notify) {
+      emit visibleChanged(open);
+    }
+  };
 
   // When the widget is not on screen (for example during construction), apply the
   // final state instantly instead of animating hidden widgets.
   if (!isVisible()) {
-    olive::ui::FluidMotion::Clear(contents);
-    contents->setMaximumHeight(QWIDGETSIZE_MAX);
-    expanded_ = s;
-    contents->setVisible(s);
-    set_button_icon(s);
-    emit visibleChanged(s);
+    apply_final(s, true);
     return;
   }
 
   if (expanded_ == s) {
-    olive::ui::FluidMotion::Clear(contents);
-    contents->setMaximumHeight(QWIDGETSIZE_MAX);
-    contents->setVisible(s);
-    set_button_icon(s);
+    apply_final(s, false);
     return;
   }
 
-  const int max_height = contents->maximumHeight();
-  const int current_height = contents->isVisible()
-      ? qBound(0, max_height == QWIDGETSIZE_MAX ? contents->height() : qMin(contents->height(), max_height),
-               contents->height())
+  // The clip widget is the only widget that changes height. Its contents keep
+  // their full height, so rows never reflow while the section opens or closes.
+  const int max_height = clip_->maximumHeight();
+  const int current_height = clip_->isVisible()
+      ? (max_height == QWIDGETSIZE_MAX ? clip_->height() : max_height)
       : 0;
-  const qreal current_opacity = contents->isVisible()
-      ? qBound(qreal(0.0), olive::ui::FluidMotion::Opacity(contents), qreal(1.0))
+  const qreal current_opacity = clip_->isVisible()
+      ? qBound(qreal(0.0), olive::ui::FluidMotion::Opacity(clip_), qreal(1.0))
       : qreal(0.0);
+
+  // Remove any height lock left by an interrupted animation to measure the
+  // full natural height of the contents.
+  reset_contents_height_lock();
+  const int full_height = qMax(1, contents->sizeHint().height());
 
   expanded_ = s;
   set_button_icon(s);
 
-  if (s) {
-    const int target_height = qMax(contents->height(), contents->sizeHint().height());
-    const int start_height = qMin(current_height, target_height);
-    const qreal start_progress = current_opacity;
+  const int target_height = s ? full_height : 0;
+  const int start_height = s ? qMin(current_height, full_height)
+                             : qMax(1, current_height);
+  const qreal start_progress = s ? current_opacity : (1.0 - current_opacity);
 
-    if (start_height >= target_height && start_progress >= 0.999) {
-      olive::ui::FluidMotion::Clear(contents);
-      contents->setMaximumHeight(QWIDGETSIZE_MAX);
-      contents->setVisible(true);
-      emit visibleChanged(true);
-      return;
-    }
-
-    const int base_duration = olive::ui::AnimationDuration(qBound(120, 110 + target_height / 5, 260));
-    if (base_duration <= 0) {
-      olive::ui::FluidMotion::Clear(contents);
-      contents->setMaximumHeight(QWIDGETSIZE_MAX);
-      contents->setVisible(true);
-      emit visibleChanged(true);
-      return;
-    }
-
-    contents->show();
-    contents->setMaximumHeight(start_height);
-
-    const double remaining = qMax(double(target_height - start_height) / double(qMax(1, target_height)),
-                                  1.0 - start_progress);
-    const int duration = qMax(1, qRound(base_duration * qBound(0.2, remaining, 1.0)));
-
-    QVariantAnimation* animation = new QVariantAnimation(this);
-    animation->setDuration(duration);
-    animation->setStartValue(0.0);
-    animation->setEndValue(1.0);
-    animation->setEasingCurve(QEasingCurve::OutCubic);
-
-    connect(animation, &QVariantAnimation::valueChanged, this,
-            [this, target_height, start_height, start_progress](const QVariant& value) {
-      if (contents == nullptr) {
-        return;
-      }
-      const qreal t = value.toReal();
-      contents->setMaximumHeight(qRound(start_height + (target_height - start_height) * t));
-      olive::ui::FluidMotion::SetAppearProgress(contents, start_progress + (1.0 - start_progress) * t, 6.0);
-    });
-    connect(animation, &QVariantAnimation::finished, this, [this, animation]() {
-      if (contents != nullptr) {
-        contents->setMaximumHeight(QWIDGETSIZE_MAX);
-        olive::ui::FluidMotion::Clear(contents);
-      }
-      if (collapse_animation_ == animation) {
-        collapse_animation_ = nullptr;
-      }
-      animation->deleteLater();
-    });
-
-    collapse_animation_ = animation;
-    animation->start();
-    emit visibleChanged(true);
-  } else {
-    const int start_height = qMax(1, current_height > 0 ? current_height : contents->height());
-    const qreal start_progress = 1.0 - current_opacity;
-
-    if (!contents->isVisible()) {
-      olive::ui::FluidMotion::Clear(contents);
-      contents->setMaximumHeight(QWIDGETSIZE_MAX);
-      emit visibleChanged(false);
-      return;
-    }
-
-    const int base_duration = olive::ui::AnimationDuration(qBound(100, 100 + start_height / 6, 220));
-    if (base_duration <= 0) {
-      contents->hide();
-      contents->setMaximumHeight(QWIDGETSIZE_MAX);
-      olive::ui::FluidMotion::Clear(contents);
-      emit visibleChanged(false);
-      return;
-    }
-
-    const int full_height = qMax(1, contents->sizeHint().height());
-    const double remaining = qMax(double(start_height) / double(full_height), 1.0 - start_progress);
-    const int duration = qMax(1, qRound(base_duration * qBound(0.2, remaining, 1.0)));
-
-    QVariantAnimation* animation = new QVariantAnimation(this);
-    animation->setDuration(duration);
-    animation->setStartValue(0.0);
-    animation->setEndValue(1.0);
-    animation->setEasingCurve(QEasingCurve::InCubic);
-
-    connect(animation, &QVariantAnimation::valueChanged, this,
-            [this, start_height, start_progress](const QVariant& value) {
-      if (contents == nullptr) {
-        return;
-      }
-      const qreal t = value.toReal();
-      contents->setMaximumHeight(qMax(0, qRound((1.0 - t) * start_height)));
-      olive::ui::FluidMotion::SetDisappearProgress(contents, start_progress + (1.0 - start_progress) * t, 6.0);
-    });
-    connect(animation, &QVariantAnimation::finished, this, [this, animation]() {
-      if (contents != nullptr) {
-        contents->hide();
-        contents->setMaximumHeight(QWIDGETSIZE_MAX);
-        olive::ui::FluidMotion::Clear(contents);
-      }
-      if (collapse_animation_ == animation) {
-        collapse_animation_ = nullptr;
-      }
-      animation->deleteLater();
-    });
-
-    collapse_animation_ = animation;
-    animation->start();
-    emit visibleChanged(false);
+  if ((s && start_height >= full_height && start_progress >= 0.999)
+      || (!s && (!clip_->isVisible() || current_height <= 0 || current_opacity <= 0.001))) {
+    apply_final(s, true);
+    return;
   }
+
+  const int base_duration = olive::ui::AnimationDuration(
+      s ? qBound(120, 110 + full_height / 5, 260)
+        : qBound(100, 100 + start_height / 6, 220));
+  if (base_duration <= 0) {
+    apply_final(s, true);
+    return;
+  }
+
+  contents->setFixedHeight(full_height);
+  clip_->setMaximumHeight(start_height);
+  if (s) {
+    if (start_progress < 0.999) {
+      olive::ui::FluidMotion::SetAppearProgress(clip_, start_progress, 6.0);
+    }
+    clip_->show();
+  } else {
+    olive::ui::FluidMotion::SetDisappearProgress(clip_, start_progress, 6.0);
+  }
+
+  const double remaining = s
+      ? qMax(double(full_height - start_height) / double(qMax(1, full_height)), 1.0 - start_progress)
+      : qMax(double(start_height) / double(qMax(1, full_height)), 1.0 - start_progress);
+  const int duration = qMax(1, qRound(base_duration * qBound(0.2, remaining, 1.0)));
+
+  QVariantAnimation* animation = new QVariantAnimation(this);
+  animation->setDuration(duration);
+  animation->setStartValue(0.0);
+  animation->setEndValue(1.0);
+  animation->setEasingCurve(s ? QEasingCurve::OutCubic : QEasingCurve::InOutCubic);
+
+  connect(animation, &QVariantAnimation::valueChanged, this,
+          [this, s, start_height, target_height, start_progress](const QVariant& value) {
+    if (clip_ == nullptr) {
+      return;
+    }
+    const qreal t = value.toReal();
+    const qreal progress = start_progress + (1.0 - start_progress) * t;
+    clip_->setMaximumHeight(qRound(start_height + (target_height - start_height) * t));
+    if (s) {
+      olive::ui::FluidMotion::SetAppearProgress(clip_, progress, 6.0);
+    } else {
+      olive::ui::FluidMotion::SetDisappearProgress(clip_, progress, 6.0);
+    }
+  });
+  connect(animation, &QVariantAnimation::finished, this, [this, animation, s]() {
+    if (clip_ != nullptr) {
+      if (!s) {
+        clip_->hide();
+      }
+      reset_contents_height_lock();
+      clip_->setMaximumHeight(QWIDGETSIZE_MAX);
+      olive::ui::FluidMotion::Clear(clip_);
+    }
+    if (collapse_animation_ == animation) {
+      collapse_animation_ = nullptr;
+    }
+    animation->deleteLater();
+  });
+
+  collapse_animation_ = animation;
+  animation->start();
+  emit visibleChanged(s);
 }
 
 bool CollapsibleWidget::IsSelected()
@@ -279,12 +258,21 @@ void CollapsibleWidget::set_button_icon(bool open) {
 }
 
 void CollapsibleWidget::SetContents(QWidget* c) {
-  bool existing = (contents != nullptr);
-  contents = c;
-  if (!existing) {
-    layout->addWidget(contents);
+  if (contents == nullptr && c != nullptr) {
+    contents = c;
+    clip_ = new QWidget(this);
+    clip_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    QVBoxLayout* clip_layout = new QVBoxLayout(clip_);
+    clip_layout->setContentsMargins(0, 0, 0, 0);
+    clip_layout->setSpacing(0);
+    clip_layout->addWidget(contents, 0, Qt::AlignTop);
+    layout->addWidget(clip_);
+    // Spare height from a changing parent must stay below the section, not
+    // stretch the header or the contents.
+    layout->addStretch();
     expanded_ = true;
     contents->show();
+    clip_->show();
     connect(enabled_check, SIGNAL(toggled(bool)), contents, SLOT(setEnabled(bool)));
     connect(collapse_button, SIGNAL(clicked()), this, SLOT(on_visible_change()));
   }

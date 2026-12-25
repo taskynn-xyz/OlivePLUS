@@ -12,13 +12,21 @@ code { font-family: Consolas, monospace; }
 </head>
 <body>
 
-<h1>OlivePLUS 1.1</h1>
+<h1>OlivePLUS 1.1.1</h1>
 <p style="color:#666; margin-top:0;">December 2026 - Changes compared to vanilla Olive 0.1.2</p>
 
 <p>OlivePLUS is a fork of <b>Olive 0.1.2</b>, the last release of the original Olive non-linear
-video editor. Everything listed below is new or changed in OlivePLUS 1.1 (followed by the 1.0.2
-and 1.0.1 sections); the upstream 0.1.2 feature set (timeline, project/media handling,
+video editor. Everything listed below is new or changed in OlivePLUS 1.1.1 (followed by the 1.1,
+1.0.2 and 1.0.1 sections); the upstream 0.1.2 feature set (timeline, project/media handling,
 transitions, the original effects, export to FFmpeg formats) is still there underneath.</p>
+
+<h2>Fixes in 1.1.1 (December 2026)</h2>
+<ul>
+  <li><b>Smoother collapse animation</b> - hiding and showing parameters in Effect Controls no
+      longer jitters. Sections and effect headers stay in place while the section height changes,
+      so effect rows do not jump down and snap back. Collapsing or expanding again mid-animation
+      continues from the current height and fade.</li>
+</ul>
 
 <h2>New in 1.1 (December 2026)</h2>
 

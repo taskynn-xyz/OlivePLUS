@@ -4,6 +4,15 @@ Release summary for OlivePLUS. The in-app copy of the full list lives in **Help 
 (`Olive/changelog/changelog.html`), and the implementation notes in **Help → Build Notes**
 (`Olive/changelog/buildnotes.txt`).
 
+## 1.1.1 — December 2026
+
+### Fixes
+
+- **Collapse animation** — hiding and showing parameters in Effect Controls no longer jitters.
+  Collapsible sections and effect headers stay in place while the section height changes, so
+  effect rows do not jump down and snap back. Collapsing or expanding again mid-animation
+  continues from the current height and fade instead of restarting.
+
 ## 1.1 — December 2026
 
 ### Plug-ins and effects

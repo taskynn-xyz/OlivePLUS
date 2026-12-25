@@ -67,9 +67,11 @@ protected:
   CollapsibleWidgetHeader* title_bar;
   QWidget* contents;
 private:
+  QWidget* clip_;
   bool selected;
   bool expanded_;
   QPointer<QVariantAnimation> collapse_animation_;
+  void reset_contents_height_lock();
   QLabel* header;
   QVBoxLayout* layout;
   QPushButton* collapse_button;

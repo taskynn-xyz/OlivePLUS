@@ -451,7 +451,7 @@ void EffectControls::open_effect(QVBoxLayout* layout, Effect* e) {
 
   open_effects_.append(container);
 
-  layout->addWidget(container);
+  layout->insertWidget(layout->count() - 1, container);
   container->hide();
   olive::ui::FluidMotion::Show(container, 210, 6.0);
 }
@@ -541,8 +541,10 @@ void EffectControls::setup_ui() {
   video_effect_layout = new QVBoxLayout(video_effect_area);
   video_effect_layout->setSpacing(4);
   video_effect_layout->setContentsMargins(4, 4, 4, 4);
+  video_effect_layout->addStretch();
 
   vcontainerLayout->addWidget(video_effect_area);
+  vcontainerLayout->addStretch();
 
   effects_area_layout->addWidget(vcontainer);
 
@@ -582,8 +584,10 @@ void EffectControls::setup_ui() {
   audio_effect_layout = new QVBoxLayout(audio_effect_area);
   audio_effect_layout->setSpacing(4);
   audio_effect_layout->setContentsMargins(4, 4, 4, 4);
+  audio_effect_layout->addStretch();
 
   acontainerLayout->addWidget(audio_effect_area);
+  acontainerLayout->addStretch();
 
   effects_area_layout->addWidget(acontainer);
 

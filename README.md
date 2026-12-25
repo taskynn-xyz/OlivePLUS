@@ -7,7 +7,7 @@
 
   
   OlivePLUS is a community fork of [Olive 0.1.2](https://github.com/olive-editor/olive), the open-source non-linear video editor.
-Current version: **OlivePLUS 1.1 | Alpha** (December 2026).
+Current version: **OlivePLUS 1.1.1 | Alpha** (December 2026).
 
 ## What's different from Olive 0.1.2
 

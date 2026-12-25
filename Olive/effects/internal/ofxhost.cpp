@@ -1265,9 +1265,9 @@ static void ofx_init_host() {
   h.set_string(kOfxPropName, 0, "OlivePLUS");
   h.set_string(kOfxPropLabel, 0, "OlivePLUS");
   h.set_int(kOfxPropVersion, 0, 1);
-  h.set_int(kOfxPropVersion, 1, 0);
-  h.set_int(kOfxPropVersion, 2, 2);
-  h.set_string(kOfxPropVersionLabel, 0, "1.1 Alpha");
+  h.set_int(kOfxPropVersion, 1, 1);
+  h.set_int(kOfxPropVersion, 2, 1);
+  h.set_string(kOfxPropVersionLabel, 0, "1.1.1 Alpha");
   h.set_int(kOfxPropAPIVersion, 0, 1);
   h.set_int(kOfxPropAPIVersion, 1, 4);
   h.set_string(kOfxImageEffectPropSupportedPixelDepths, 0, kOfxBitDepthFloat);
