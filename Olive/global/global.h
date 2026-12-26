@@ -271,6 +271,11 @@ public slots:
     void open_changelog_dialog();
 
     /**
+     * @brief Check GitHub releases for a newer OlivePLUS version.
+     */
+    void check_for_updates();
+
+    /**
      * @brief Open the Debug Log window.
      */
     void open_debug_log();

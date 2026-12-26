@@ -363,6 +363,7 @@ private:
   QAction* action_search_;
   QAction* debug_log_;
   QAction* changelog_action_;
+  QAction* check_updates_action_;
   QAction* about_action_;
 
   // used to store the panel state when one panel is maximized

@@ -32,6 +32,7 @@
 #include "panels/panels.h"
 #include "global/path.h"
 #include "global/config.h"
+#include "global/version.h"
 #include "rendering/audio.h"
 #include "dialogs/demonotice.h"
 #include "dialogs/preferencesdialog.h"
@@ -66,7 +67,7 @@ OliveGlobal::OliveGlobal() :
 #endif
 
   // OlivePLUS carries its own version line while it is still in alpha.
-  olive::AppName = QString("OlivePLUS 1.1.2 | Alpha");
+  olive::AppName = QString("OlivePLUS %1 | Alpha").arg(OLIVEPLUS_VERSION);
 
   // set the file filter used in all file dialogs pertaining to Olive project files.
   project_file_filter = tr("Olive Project %1").arg("(*.ove)");
@@ -429,6 +430,10 @@ void OliveGlobal::open_about_dialog() {
 void OliveGlobal::open_changelog_dialog() {
   ChangelogDialog c(olive::MainWindow);
   c.exec();
+}
+
+void OliveGlobal::check_for_updates() {
+  olive::update_notifier.check(true);
 }
 
 void OliveGlobal::open_debug_log() {

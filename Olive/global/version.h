@@ -1,0 +1,7 @@
+#ifndef OLIVEPLUS_VERSION_H
+#define OLIVEPLUS_VERSION_H
+
+#define OLIVEPLUS_VERSION "1.1.2"
+#define OLIVEPLUS_GITHUB_REPO "taskynn-xyz/OlivePLUS"
+
+#endif // OLIVEPLUS_VERSION_H

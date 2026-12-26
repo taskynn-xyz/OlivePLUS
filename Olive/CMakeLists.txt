@@ -27,6 +27,7 @@ find_package(Qt5 5.7 REQUIRED
   Gui
   Widgets
   Multimedia
+  Network
   OpenGL
   Svg
   LinguistTools
@@ -534,6 +535,7 @@ target_link_libraries(${OLIVE_TARGET}
   Qt5::Gui
   Qt5::Widgets
   Qt5::Multimedia
+  Qt5::Network
   Qt5::OpenGL
   Qt5::Svg
   ${FREETYPE_LIBRARIES}

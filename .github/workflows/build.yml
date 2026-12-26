@@ -14,6 +14,7 @@ env:
   # Olive 0.1.2 only compiles against FFmpeg 4.x (it still uses the
   # pre-5.0 channel-layout API), so every job pins FFmpeg 4.4.
   FFMPEG_VERSION: "4.4"
+  APP_VERSION: "1.1.2"
 
 jobs:
   windows:
@@ -40,6 +41,8 @@ jobs:
             mingw-w64-ucrt-x86_64-qt5-svg
             mingw-w64-ucrt-x86_64-qt5-tools
             mingw-w64-ucrt-x86_64-freetype
+            mingw-w64-ucrt-x86_64-binutils
+            mingw-w64-ucrt-x86_64-nsis
             unzip
             zip
 
@@ -70,26 +73,63 @@ jobs:
           cp -r Olive/effects/motionblur "$STAGE/effects/motionblur"
           cp -r Olive/effects/community "$STAGE/effects/community"
           # UCRT64 ships the Qt5 tool as windeployqt-qt5 (Qt6 owns the plain name).
-          # It can bail out part-way through in this environment, so fall back to
-          # copying the dependencies and the plugin tree explicitly.
           DEPLOYQT=windeployqt-qt5
           command -v "$DEPLOYQT" > /dev/null || DEPLOYQT=windeployqt
           if ! "$DEPLOYQT" --release --no-translations --no-system-d3d-compiler "$STAGE/olive-editor.exe"; then
-            echo "::warning::windeployqt failed, copying runtime dependencies manually"
-            ldd "$STAGE/olive-editor.exe" | awk '/=> \/ucrt64/ {print $3}' | sort -u |
-              while read -r dll; do cp "$dll" "$STAGE/"; done
+            echo "::warning::windeployqt failed, copying the required Qt plugins explicitly"
             cp -r /ucrt64/share/qt5/plugins "$STAGE/plugins"
             printf '[Paths]\nPlugins=plugins\n' > "$STAGE/qt.conf"
           fi
           cp ffmpeg-${FFMPEG_VERSION}-full_build-shared/bin/*.dll "$STAGE/"
+          cp /ucrt64/bin/libssl-*.dll /ucrt64/bin/libcrypto-*.dll "$STAGE/" || true
           cp BUILD-NOTES.txt "$STAGE/" || true
-          "$STAGE/olive-editor.exe" --version
+          bash Olive/packaging/windows/bundle-deps.sh "$STAGE" "ffmpeg-${FFMPEG_VERSION}-full_build-shared/bin"
+          # Clear MSYS/UCRT64 paths so this checks only the packaged DLLs.
+          env -u MSYSTEM PATH="$(cygpath -u "$WINDIR")/System32" "$STAGE/olive-editor.exe" --version
           ( cd stage && zip -qr ../OlivePLUS-windows-x64.zip OlivePLUS )
+          MSYS2_ARG_CONV_EXCL='*' makensis -DAPP_VERSION="${APP_VERSION}" -DAPP_VERSION_QUAD="${APP_VERSION}.0" \
+            -DSTAGE_DIR="$(cygpath -w "$PWD/$STAGE")" \
+            -DOUT_FILE="$(cygpath -w "$PWD/OlivePLUS-windows-x64-setup.exe")" \
+            -DICON_DIR="$(cygpath -w "$PWD/Olive/packaging/windows/nsis")" \
+            -DLICENSE_FILE="$(cygpath -w "$PWD/Olive/LICENSE")" \
+            Olive/packaging/windows/nsis/olive.nsi
+
+      - name: Verify Windows installer
+        run: |
+          INSTALL_DIR="$(cygpath -w "$PWD/stage/installer-test")"
+          rm -rf stage/installer-test
+          MSYS2_ARG_CONV_EXCL='*' ./OlivePLUS-windows-x64-setup.exe /S "/D=$INSTALL_DIR"
+          test -f stage/installer-test/olive-editor.exe
+          env -u MSYSTEM PATH="$(cygpath -u "$WINDIR")/System32" stage/installer-test/olive-editor.exe --version
+          MSYS2_ARG_CONV_EXCL='*' ./stage/installer-test/uninstall.exe /S
+          for i in $(seq 1 20); do
+            [ ! -d stage/installer-test ] && break
+            sleep 0.5
+          done
+          test ! -d stage/installer-test
+
+      - name: Create Windows checksums
+        run: |
+          sha256sum OlivePLUS-windows-x64-setup.exe OlivePLUS-windows-x64.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4
         with:
           name: OlivePLUS-windows-x64
           path: OlivePLUS-windows-x64.zip
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OlivePLUS-windows-x64-setup
+          path: OlivePLUS-windows-x64-setup.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OlivePLUS-windows-x64-checksums
+          path: SHA256SUMS.txt
           if-no-files-found: error
 
   linux:

@@ -3,7 +3,9 @@ build/
 build-*/
 dist/
 stage/
+update-test/
 *.zip
+OlivePLUS-windows-x64-setup.exe
 
 # bundled Windows FFmpeg (downloaded on demand, see .github/workflows/build.yml)
 third_party/

@@ -803,6 +803,8 @@ void MainWindow::setup_menus() {
 
   changelog_action_ = MenuHelper::create_menu_action(help_menu, "changelog", olive::Global.get(), SLOT(open_changelog_dialog()));
 
+  check_updates_action_ = MenuHelper::create_menu_action(help_menu, "checkupdates", olive::Global.get(), SLOT(check_for_updates()));
+
   help_menu->addSeparator();
 
   about_action_ = MenuHelper::create_menu_action(help_menu, "about", olive::Global.get(), SLOT(open_about_dialog()));
@@ -929,6 +931,7 @@ void MainWindow::Retranslate()
   action_search_->setText(tr("A&ction Search"));
   debug_log_->setText(tr("Debug Log"));
   changelog_action_->setText(tr("&Changelog..."));
+  check_updates_action_->setText(tr("Check for &Updates..."));
   about_action_->setText(tr("&About..."));
 
   panel_sequence_viewer->set_panel_name(QCoreApplication::translate("Viewer", "Sequence Viewer"));
