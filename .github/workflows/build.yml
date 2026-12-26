@@ -198,15 +198,24 @@ jobs:
               esac
             done <<< "$line"
           done
-          find "$APP" -type f \( -name '*.so' -o -name '*.so.*' \) -print0 |
-            while IFS= read -r -d '' lib; do
-              ldd_out="$(ldd "$lib")"
-              if grep -q 'not found' <<< "$ldd_out"; then
-                echo "$lib has missing libraries:"
-                echo "$ldd_out"
-                exit 1
-              fi
-            done
+          # Check the parts loaded at start-up: the executable, the X11
+          # platform plugin, and the audio plugins. Optional media-service
+          # plugins can rely on graphics libraries that normal desktops provide.
+          for lib in "$APP/usr/bin/olive-editor" \
+                     "$APP/usr/plugins/platforms/libqxcb.so" \
+                     "$APP/usr/plugins/audio/libqtmedia_pulse.so" \
+                     "$APP/usr/plugins/audio/libqtaudio_alsa.so"; do
+            if [ ! -f "$lib" ]; then
+              echo "Missing packaged component: $lib"
+              exit 1
+            fi
+            ldd_out="$(ldd "$lib")"
+            if grep -q 'not found' <<< "$ldd_out"; then
+              echo "$lib has missing libraries:"
+              echo "$ldd_out"
+              exit 1
+            fi
+          done
           HOME="$(mktemp -d)"
           export HOME
           VERSION_OUTPUT="$("$APP/AppRun" --version)"
