@@ -25,6 +25,9 @@ while IFS= read -r -d '' file; do
   esac
 
   file_dir="$(dirname "$file")"
+  # otool -L lists a dylib's own install name first. It is not a dependency,
+  # so skip it when it matches the file's install name.
+  install_id="$(otool -D "$file" 2>/dev/null | awk 'NR == 2 { print; exit }')"
   rpaths=()
   while IFS= read -r rp; do
     if [ -n "$rp" ]; then
@@ -49,6 +52,9 @@ while IFS= read -r -d '' file; do
 
   while IFS= read -r dep; do
     if [ -z "$dep" ]; then
+      continue
+    fi
+    if [ -n "$install_id" ] && [ "$dep" = "$install_id" ]; then
       continue
     fi
     case "$dep" in

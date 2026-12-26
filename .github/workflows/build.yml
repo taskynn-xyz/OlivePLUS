@@ -135,7 +135,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          brew install qt@5 ffmpeg@4 frei0r freetype pkg-config dylibbundler
+          brew install qt@5 ffmpeg@4 frei0r freetype pkg-config
           brew unlink qt 2>/dev/null || true
 
       - name: Configure

@@ -73,40 +73,8 @@ fi
 # Deploy the Qt frameworks and plugins into the app bundle.
 "$MACDEPLOYQT" "$APP" -always-overwrite -verbose=2
 
-# macdeployqt only handles Qt. Bundle every other non-system dylib used by
-# the executable, Qt frameworks, Qt plugins, and copied libraries.
-BREW_PREFIX="$(brew --prefix)"
-SEARCH_ARGS=(-s "$BREW_PREFIX/lib")
-for dir in "$BREW_PREFIX"/opt/*/lib; do
-  if [ -d "$dir" ]; then
-    SEARCH_ARGS+=(-s "$dir")
-  fi
-done
-
-BIN_ARGS=()
-while IFS= read -r -d '' file; do
-  case "$(file -b "$file")" in
-    *Mach-O*) BIN_ARGS+=(-x "$file") ;;
-  esac
-done < <(find "$APP" -type f -print0)
-
-if [ "${#BIN_ARGS[@]}" -eq 0 ]; then
-  echo "ERROR: No Mach-O files were found in the app bundle."
-  exit 1
-fi
-
-rm -rf "$CONTENTS/libs"
-# "quit" on stdin prevents dylibbundler from waiting forever if it cannot
-# resolve a dependency.
-if ! printf 'quit\n' | dylibbundler -cd -b -of -ns \
-    -d "$CONTENTS/libs" \
-    -p "@executable_path/../libs/" \
-    "${SEARCH_ARGS[@]}" \
-    "${BIN_ARGS[@]}"; then
-  echo "ERROR: Could not bundle all non-Qt libraries."
-  exit 1
-fi
-
+# macdeployqt copies Qt and the non-Qt dylibs used by the app, plugins and
+# frameworks into Contents/Frameworks, and rewrites their load paths.
 # Ad-hoc sign the finished bundle (the build is not notarized).
 codesign --force --deep --sign - "$APP"
 
