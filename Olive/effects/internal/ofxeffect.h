@@ -44,6 +44,16 @@ public:
 
   bool IsValid() const;
   bool CanRenderWithoutInput() const;
+  bool SupportsOpenGL() const;
+  bool SupportsCPU() const;
+
+  /**
+   * @brief Create or refresh the OFX plug-in instance before render capability checks
+   *
+   * This lets the compositor read OpenGL and CPU support from the plug-in instance properties
+   * instead of only from the plug-in descriptor.
+   */
+  bool PrepareInstance(int width, int height, int project_width, int project_height, double fps);
 
   /**
    * @brief Run one frame through the OFX plugin (called from the compositor)
@@ -54,6 +64,16 @@ public:
   bool ProcessFrame(double timecode, int width, int height,
                     int project_width, int project_height, double fps,
                     const uint8_t* input_topdown, uint8_t* output_topdown, bool has_input);
+
+  /**
+   * @brief Run one frame through the OFX plugin using OpenGL textures
+   *
+   * Requires a current OpenGL context. input_texture is Olive's RGBA8 composite texture (0 when
+   * there is no input). On success the result is in the texture returned by OutputTextureId().
+   */
+  bool ProcessFrameGL(double timecode, int width, int height,
+                      int project_width, int project_height, double fps,
+                      unsigned int input_texture, bool has_input);
 
   /**
    * @brief Upload the rendered RGBA8 frame into the OpenGL texture returned by OutputTextureId()
@@ -91,6 +111,8 @@ private:
     }
   };
 
+  bool EnsureInstance(int width, int height, int project_width, int project_height, double fps);
+  bool EnsureOutputTexture(int width, int height);
   void build_rows();
   EffectRow* make_row(const QString& label, const OfxParamInfo& p);
   void add_binding(int param_index, int kind, EffectField* f0, EffectField* f1 = nullptr,

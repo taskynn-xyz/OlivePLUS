@@ -1,13 +1,22 @@
 #include "effectui.h"
 
 #include <QPoint>
+#include <QPushButton>
+#include <QMessageBox>
+#include <QStatusBar>
 
 #include "timeline/clip.h"
 #include "ui/menuhelper.h"
 #include "ui/keyframenavigator.h"
 #include "ui/clickablelabel.h"
 #include "ui/menu.h"
+#include "ui/icons.h"
+#include "ui/mainwindow.h"
 #include "panels/panels.h"
+#include "dialogs/effectpresetdialog.h"
+#include "effects/effectpresets.h"
+#include "undo/undo.h"
+#include "undo/undostack.h"
 
 EffectUI::EffectUI(Effect* e) :
   effect_(e)
@@ -64,6 +73,30 @@ EffectUI::EffectUI(Effect* e) :
   }
 
   SetTitle(effect_name);
+
+  if (e->meta != nullptr && e->meta->type == EFFECT_TYPE_EFFECT) {
+    QPushButton* preset_chooser_button = new QPushButton(this);
+    preset_chooser_button->setObjectName(QStringLiteral("effectPresetChooserButton"));
+    preset_chooser_button->setIcon(olive::icon::MediaFolder);
+    preset_chooser_button->setIconSize(QSize(14, 14));
+    preset_chooser_button->setFixedSize(18, 18);
+    preset_chooser_button->setFlat(true);
+    preset_chooser_button->setFocusPolicy(Qt::NoFocus);
+    preset_chooser_button->setToolTip(tr("Preset Chooser"));
+    connect(preset_chooser_button, &QPushButton::clicked, this, &EffectUI::show_preset_chooser);
+    AddHeaderWidget(preset_chooser_button);
+
+    QPushButton* save_preset_button = new QPushButton(this);
+    save_preset_button->setObjectName(QStringLiteral("effectPresetSaveButton"));
+    save_preset_button->setIcon(olive::icon::CreateIconFromSVG(QStringLiteral(":/icons/save.svg"), false));
+    save_preset_button->setIconSize(QSize(14, 14));
+    save_preset_button->setFixedSize(18, 18);
+    save_preset_button->setFlat(true);
+    save_preset_button->setFocusPolicy(Qt::NoFocus);
+    save_preset_button->setToolTip(tr("Save Preset"));
+    connect(save_preset_button, &QPushButton::clicked, this, &EffectUI::show_preset_saver);
+    AddHeaderWidget(save_preset_button);
+  }
 
   QWidget* ui = new QWidget(this);
   ui->setObjectName(QStringLiteral("effectUI"));
@@ -410,10 +443,64 @@ void EffectUI::show_context_menu(const QPoint& pos) {
 
     menu.addSeparator();
 
+    menu.addAction(tr("Preset Chooser..."), this, SLOT(show_preset_chooser()));
+
+    menu.addAction(tr("Save Preset..."), this, SLOT(show_preset_saver()));
+
+    menu.addSeparator();
+
     menu.addAction(tr("Load Settings From File"), GetEffect(), SLOT(load_from_file()));
 
     menu.addAction(tr("Save Settings to File"), GetEffect(), SLOT(save_to_file()));
 
     menu.exec(title_bar->mapToGlobal(pos));
+  }
+}
+
+void EffectUI::show_preset_chooser() {
+  if (effect_ == nullptr || effect_->meta == nullptr || effect_->meta->type != EFFECT_TYPE_EFFECT) return;
+
+  EffectPresetChooserDialog dialog(effect_->meta, this);
+  if (dialog.exec() != QDialog::Accepted) return;
+
+  const EffectPreset preset = dialog.selected_preset();
+  if (preset.data.isEmpty()) return;
+
+  ComboAction* ca = new ComboAction();
+  ca->append(new SetEffectData(effect_, preset.data));
+  for (int i = 0; i < additional_effects_.size(); i++) {
+    ca->append(new SetEffectData(additional_effects_.at(i), preset.data));
+  }
+  olive::UndoStack.push(ca);
+  update_effect_ui();
+}
+
+void EffectUI::show_preset_saver() {
+  if (effect_ == nullptr || effect_->meta == nullptr || effect_->meta->type != EFFECT_TYPE_EFFECT) return;
+
+  EffectPresetSaverDialog dialog(effect_->meta, this);
+  if (dialog.exec() != QDialog::Accepted) return;
+
+  const QString name = dialog.preset_name();
+  if (name.isEmpty()) return;
+
+  if (olive::EffectPresets::Exists(effect_->meta, name)) {
+    if (QMessageBox::question(this,
+                              tr("Overwrite Preset"),
+                              tr("A preset named \"%1\" already exists. Overwrite it?").arg(name),
+                              QMessageBox::Yes | QMessageBox::No,
+                              QMessageBox::No) != QMessageBox::Yes) {
+      return;
+    }
+  }
+
+  QString error;
+  if (!olive::EffectPresets::Save(effect_, name, &error)) {
+    QMessageBox::critical(this, tr("Save Preset Failed"), error, QMessageBox::Ok);
+    return;
+  }
+
+  if (olive::MainWindow != nullptr) {
+    olive::MainWindow->statusBar()->showMessage(tr("Preset \"%1\" saved.").arg(name), 3000);
   }
 }

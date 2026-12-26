@@ -142,6 +142,10 @@ struct OfxPluginInfo {
 
   bool supports_float;
   bool supports_byte;
+  bool supports_opengl;
+  bool needs_opengl;
+  bool supports_cpu;
+  int gl_depth; // selected OpenGL staging depth: 0=byte, 1=short, 2=half, 3=float, -1=unsupported
   bool single_instance;
   bool is_generator;
 
@@ -153,6 +157,10 @@ struct OfxPluginInfo {
     version_minor(0),
     supports_float(true),
     supports_byte(false),
+    supports_opengl(false),
+    needs_opengl(false),
+    supports_cpu(true),
+    gl_depth(0),
     single_instance(false),
     is_generator(false)
   {}
@@ -181,6 +189,12 @@ const OfxPluginInfo* ofx_plugin_info(int index);
 OfxInstance* ofx_instance_create(int plugin_index, double fps, int width, int height,
                                  int project_width, int project_height);
 void ofx_instance_destroy(OfxInstance* instance);
+
+// Per-instance render capabilities, read from the plug-in instance properties so changes made
+// after instance creation are respected.
+bool ofx_instance_supports_opengl(const OfxInstance* instance);
+bool ofx_instance_supports_cpu(const OfxInstance* instance);
+int ofx_instance_gl_depth(const OfxInstance* instance);
 
 // parameter setters used to push Olive field values into a plug-in instance before render
 void ofx_instance_set_double(OfxInstance* instance, int param_index, double v);
@@ -217,5 +231,16 @@ void ofx_instance_set_param_animating(OfxInstance* instance, int param_index, bo
 bool ofx_render_frame(OfxInstance* instance, double time_frames, double fps, int width, int height,
                       const unsigned char* in_rgba_topdown, unsigned char* out_rgba_topdown,
                       bool has_input);
+
+/**
+ * @brief Render one frame through the OFX instance using OpenGL textures.
+ *
+ * Requires a current OpenGL context. Both textures are GL_TEXTURE_2D RGBA8 textures in Olive's
+ * orientation. The host performs the vertical flips needed to give the plug-in standard
+ * bottom-up OpenGL textures and converts the result back into output_texture. No pixels are
+ * read back to CPU memory. Returns true when the plug-in rendered the frame.
+ */
+bool ofx_render_frame_gl(OfxInstance* instance, double time_frames, double fps, int width, int height,
+                         unsigned int input_texture, unsigned int output_texture, bool has_input);
 
 #endif // OFXHOST_H

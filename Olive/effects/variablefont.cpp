@@ -321,6 +321,7 @@ public:
     advance_cache.clear();
     kerning_cache.clear();
     outline_cache.clear();
+    bounds_cache.clear();
   }
 
   double GetAdvance(FT_UInt glyph_index) {
@@ -392,6 +393,56 @@ public:
     return glyph_path;
   }
 
+  QRectF GetBounds(FT_UInt glyph_index) {
+    QHash<FT_UInt, QRectF>::const_iterator it = bounds_cache.constFind(glyph_index);
+    if (it != bounds_cache.constEnd()) {
+      return it.value();
+    }
+    const QRectF bounds = GetOutline(glyph_index).boundingRect();
+    bounds_cache.insert(glyph_index, bounds);
+    return bounds;
+  }
+
+  // Negative tracking closes the gaps between glyphs but is limited so glyphs do not overlap.
+  double EffectiveTracking(const QVector<uint>& code_points, double tracking) {
+    if (tracking >= 0.0 || code_points.size() < 2) {
+      return tracking;
+    }
+    const int count = code_points.size();
+    QVector<FT_UInt> glyphs(count);
+    QVector<double> positions(count, 0.0);
+    double pen = 0.0;
+    for (int i = 0; i < count; i++) {
+      glyphs[i] = FT_Get_Char_Index(face, code_points.at(i));
+      if (i > 0) {
+        pen += GetKerning(glyphs.at(i - 1), glyphs.at(i));
+      }
+      positions[i] = pen;
+      pen += GetAdvance(glyphs.at(i));
+    }
+
+    double limit = -1e18;
+    bool have_pair = false;
+    int previous_visible = -1;
+    double previous_right = 0.0;
+    for (int i = 0; i < count; i++) {
+      const QRectF bounds = GetBounds(glyphs.at(i));
+      if (bounds.width() <= 0.0 || bounds.height() <= 0.0) continue;
+      const double left = positions.at(i) + bounds.left();
+      const double right = left + bounds.width();
+      if (previous_visible >= 0) {
+        const int gaps = i - previous_visible;
+        const double gap = left - previous_right;
+        const double pair_limit = (gap > 0.0) ? -gap / double(gaps) : 0.0;
+        if (!have_pair || pair_limit > limit) limit = pair_limit;
+        have_pair = true;
+      }
+      previous_visible = i;
+      previous_right = right;
+    }
+    return have_pair ? qMax(tracking, limit) : tracking;
+  }
+
   FT_Library library;
   FT_Face face;
   QString file_path;
@@ -404,6 +455,7 @@ public:
   QHash<FT_UInt, double> advance_cache;
   QHash<quint64, double> kerning_cache;
   QHash<FT_UInt, QPainterPath> outline_cache;
+  QHash<FT_UInt, QRectF> bounds_cache;
 };
 
 Renderer::Renderer() :
@@ -529,7 +581,7 @@ double Renderer::Height() const {
   return d_->height;
 }
 
-double Renderer::Advance(const QString& text) {
+double Renderer::Advance(const QString& text, double tracking) {
   QMutexLocker locker(&d_->mutex);
   if (d_->face == nullptr) {
     return 0;
@@ -540,6 +592,7 @@ double Renderer::Advance(const QString& text) {
   bool has_previous = false;
 
   const QVector<uint> code_points = text.toUcs4();
+  const double effective_tracking = d_->EffectiveTracking(code_points, tracking);
   for (int i = 0; i < code_points.size(); i++) {
     const FT_UInt glyph_index = FT_Get_Char_Index(d_->face, code_points.at(i));
 
@@ -547,6 +600,9 @@ double Renderer::Advance(const QString& text) {
       pen_x += d_->GetKerning(previous_glyph, glyph_index);
     }
     pen_x += d_->GetAdvance(glyph_index);
+    if (i + 1 < code_points.size()) {
+      pen_x += effective_tracking;
+    }
 
     previous_glyph = glyph_index;
     has_previous = true;
@@ -555,7 +611,7 @@ double Renderer::Advance(const QString& text) {
   return pen_x;
 }
 
-QPainterPath Renderer::PathForText(const QString& text, double x, double baseline_y) {
+QPainterPath Renderer::PathForText(const QString& text, double x, double baseline_y, double tracking) {
   QPainterPath path;
   QMutexLocker locker(&d_->mutex);
   if (d_->face == nullptr) {
@@ -567,6 +623,7 @@ QPainterPath Renderer::PathForText(const QString& text, double x, double baselin
   bool has_previous = false;
 
   const QVector<uint> code_points = text.toUcs4();
+  const double effective_tracking = d_->EffectiveTracking(code_points, tracking);
   for (int i = 0; i < code_points.size(); i++) {
     const FT_UInt glyph_index = FT_Get_Char_Index(d_->face, code_points.at(i));
 
@@ -579,6 +636,9 @@ QPainterPath Renderer::PathForText(const QString& text, double x, double baselin
       path.addPath(glyph_path.translated(pen_x, baseline_y));
     }
     pen_x += d_->GetAdvance(glyph_index);
+    if (i + 1 < code_points.size()) {
+      pen_x += effective_tracking;
+    }
 
     previous_glyph = glyph_index;
     has_previous = true;

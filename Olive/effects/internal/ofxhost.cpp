@@ -20,6 +20,7 @@
 
 #include "ofxhost.h"
 #include "include/openfx/ofxGPURender.h"
+#include "include/openfx/ofxInteract.h"
 
 #include <cstdarg>
 #include <cstdio>
@@ -33,12 +34,64 @@
 #include <QFileInfo>
 #include <QFileInfoList>
 #include <QLibrary>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+#ifndef GL_RGBA16F
+#define GL_RGBA16F 0x881A
+#endif
+#ifndef GL_RGBA32F
+#define GL_RGBA32F 0x8814
+#endif
 #include <QMutex>
 #include <QSet>
 #include <QString>
 #include <QStringList>
 
 #include "global/parallel.h"
+
+
+// Some OFX plug-ins (Red Giant Universe) bind their own OpenGL context while they run and do not
+// make the host's context current again. Olive then draws into the wrong context and the frame is
+// corrupted. This guard makes the host context current again at the end of the scope.
+class OfxGLContextGuard {
+public:
+  OfxGLContextGuard() {
+#ifdef Q_OS_WIN
+    hdc_ = wglGetCurrentDC();
+    hglrc_ = wglGetCurrentContext();
+#else
+    context_ = QOpenGLContext::currentContext();
+    if (context_ != nullptr) surface_ = context_->surface();
+#endif
+  }
+  ~OfxGLContextGuard() {
+#ifdef Q_OS_WIN
+    if (hglrc_ != nullptr && wglGetCurrentContext() != hglrc_) {
+      wglMakeCurrent(hdc_, hglrc_);
+    }
+#else
+    if (context_ != nullptr && surface_ != nullptr) {
+      context_->doneCurrent();
+      context_->makeCurrent(surface_);
+    }
+#endif
+  }
+private:
+#ifdef Q_OS_WIN
+  HDC hdc_;
+  HGLRC hglrc_;
+#else
+  QOpenGLContext* context_;
+  QSurface* surface_;
+#endif
+};
 
 /* ============================================================================
  * Property set
@@ -83,8 +136,15 @@ bool OfxPropSet::get_int(const std::string& name, int index, int* v) const {
 bool OfxPropSet::get_double(const std::string& name, int index, double* v) const {
   if (index < 0) return false;
   std::map<std::string, Value>::const_iterator it = values.find(name);
-  if (it == values.end() || index >= int(it->second.doubles.size())) return false;
-  if (v != nullptr) *v = it->second.doubles[size_t(index)];
+  if (it == values.end() || it->second.doubles.empty()) return false;
+  size_t idx = size_t(index);
+  if (idx >= it->second.doubles.size()) {
+    // Some older OFX plug-ins (Red Giant Universe) index single-value properties from 1 instead
+    // of 0. A one-element property has only one possible value, so return it for any index.
+    if (it->second.doubles.size() == 1) idx = 0;
+    else return false;
+  }
+  if (v != nullptr) *v = it->second.doubles[idx];
   return true;
 }
 
@@ -127,7 +187,8 @@ enum OfxHandleKind {
   OFX_KIND_INSTANCE,
   OFX_KIND_PARAM_INST,
   OFX_KIND_CLIP_INST,
-  OFX_KIND_IMAGE
+  OFX_KIND_IMAGE,
+  OFX_KIND_TEXTURE
 };
 
 struct OfxBase {
@@ -223,6 +284,20 @@ struct OfxImage : OfxBase {
   }
 };
 
+// OpenGL texture handle returned by clipLoadTexture. Staging textures are owned by the host render
+// call, so clipFreeTexture only releases this handle object, never the staging texture itself.
+struct OfxTexture : OfxBase {
+  OfxPropSet props;
+  OfxInstance* instance;
+  unsigned int texture;
+  bool is_output;
+  bool owns_texture;
+
+  OfxTexture() : OfxBase(OFX_KIND_TEXTURE), instance(nullptr), texture(0), is_output(false), owns_texture(false) {
+    props.owner = this;
+  }
+};
+
 // Image memory block returned by the image memory functions
 struct OfxImageMemoryStruct {
   void* data;
@@ -251,12 +326,19 @@ struct OfxInstance : OfxBase {
   void* in_ptr;
   void* out_ptr;
 
+  // OpenGL render state for the current GPU render call (see ofx_render_frame_gl)
+  unsigned int gl_input_texture;
+  unsigned int gl_output_texture;
+  unsigned int gl_output_fbo;
+  bool gl_failed_reported;
+
   std::vector<unsigned char> byte_in;
   std::vector<unsigned char> byte_out;
   std::vector<float> float_in;
   std::vector<float> float_out;
 
   std::vector<OfxImage*> live_images;
+  std::vector<OfxTexture*> live_textures;
   QMutex live_images_mutex;
   QMutex param_mutex;
 
@@ -281,6 +363,10 @@ struct OfxInstance : OfxBase {
     time_frames(0.0),
     in_ptr(nullptr),
     out_ptr(nullptr),
+    gl_input_texture(0),
+    gl_output_texture(0),
+    gl_output_fbo(0),
+    gl_failed_reported(false),
     eval_func(nullptr),
     key_count_func(nullptr),
     key_time_func(nullptr),
@@ -303,6 +389,59 @@ struct OfxInstance : OfxBase {
     return nullptr;
   }
 };
+
+static bool ofx_instance_opengl_support(const OfxInstance* inst, bool* needs_opengl) {
+  if (needs_opengl != nullptr) *needs_opengl = false;
+  if (inst == nullptr || inst->entry == nullptr) return false;
+
+  std::string s;
+  if (inst->props.get_string(kOfxImageEffectPropOpenGLRenderSupported, 0, &s)) {
+    const bool needed = (s == "needed");
+    if (needs_opengl != nullptr) *needs_opengl = needed;
+    return s == "true" || needed;
+  }
+  if (needs_opengl != nullptr) *needs_opengl = inst->entry->info.needs_opengl;
+  return inst->entry->info.supports_opengl;
+}
+
+bool ofx_instance_supports_opengl(const OfxInstance* inst) {
+  return ofx_instance_opengl_support(inst, nullptr);
+}
+
+bool ofx_instance_supports_cpu(const OfxInstance* inst) {
+  if (inst == nullptr || inst->entry == nullptr) return false;
+  bool needs_opengl = false;
+  ofx_instance_opengl_support(inst, &needs_opengl);
+  if (needs_opengl) return false;
+
+  std::string s;
+  if (inst->props.get_string(kOfxImageEffectPropCPURenderSupported, 0, &s)) return s != "false";
+  return inst->entry->info.supports_cpu;
+}
+
+int ofx_instance_gl_depth(const OfxInstance* inst) {
+  if (inst == nullptr || inst->entry == nullptr) return -1;
+  bool has_depth = false;
+  bool byte = false;
+  bool short_depth = false;
+  bool half = false;
+  bool flt = false;
+  for (int k = 0; ; k++) {
+    std::string d;
+    if (!inst->props.get_string(kOfxOpenGLPropPixelDepth, k, &d)) break;
+    has_depth = true;
+    if (d == kOfxBitDepthByte) byte = true;
+    else if (d == kOfxBitDepthShort) short_depth = true;
+    else if (d == kOfxBitDepthHalf) half = true;
+    else if (d == kOfxBitDepthFloat) flt = true;
+  }
+  if (!has_depth) return inst->entry->info.gl_depth;
+  if (byte) return 0;
+  if (short_depth) return 1;
+  if (half) return 2;
+  if (flt) return 3;
+  return -1;
+}
 
 /* ============================================================================
  * Small helpers
@@ -1143,6 +1282,173 @@ static OfxStatus ofx_timeline_get_time_bounds(void* instance, double* firstTime,
 }
 
 /* ============================================================================
+ * OpenGL render suite
+ * ========================================================================== */
+
+static const char* ofx_gl_depth_string(int depth) {
+  switch (depth) {
+    case 1: return kOfxBitDepthShort;
+    case 2: return kOfxBitDepthHalf;
+    case 3: return kOfxBitDepthFloat;
+    default: return kOfxBitDepthByte;
+  }
+}
+
+// Draw src_tex into dst_tex (attached to fbo) with a vertical flip. Olive stores its OpenGL
+// images with the top row at v=0, while OFX OpenGL textures use the standard bottom-up layout.
+static bool ofx_gl_flip_copy(QOpenGLFunctions* f, GLuint src_tex, GLuint fbo, GLuint dst_tex,
+                             int width, int height) {
+  if (f == nullptr || src_tex == 0 || fbo == 0 || dst_tex == 0 || width <= 0 || height <= 0) return false;
+
+  f->glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  f->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dst_tex, 0);
+  if (f->glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
+
+  f->glViewport(0, 0, width, height);
+  f->glDisable(GL_BLEND);
+  f->glDisable(GL_DEPTH_TEST);
+  f->glDisable(GL_SCISSOR_TEST);
+  f->glDisable(GL_STENCIL_TEST);
+  f->glDisable(GL_CULL_FACE);
+  glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+  f->glUseProgram(0);
+
+  glMatrixMode(GL_PROJECTION);
+  glLoadIdentity();
+  glOrtho(0.0, 1.0, 0.0, 1.0, -1.0, 1.0);
+  glMatrixMode(GL_MODELVIEW);
+  glLoadIdentity();
+
+  glEnable(GL_TEXTURE_2D);
+  f->glActiveTexture(GL_TEXTURE0);
+  f->glBindTexture(GL_TEXTURE_2D, src_tex);
+  f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+  glBegin(GL_QUADS);
+  glTexCoord2f(0.0f, 1.0f); glVertex2f(0.0f, 0.0f);
+  glTexCoord2f(1.0f, 1.0f); glVertex2f(1.0f, 0.0f);
+  glTexCoord2f(1.0f, 0.0f); glVertex2f(1.0f, 1.0f);
+  glTexCoord2f(0.0f, 0.0f); glVertex2f(0.0f, 1.0f);
+  glEnd();
+
+  f->glBindTexture(GL_TEXTURE_2D, 0);
+  return true;
+}
+
+static OfxStatus ofx_clip_load_texture(OfxImageClipHandle clipHandle, OfxTime time,
+                                       const char* format, const OfxRectD* region,
+                                       OfxPropertySetHandle* textureHandle) {
+  (void)region;
+  if (textureHandle == nullptr) return kOfxStatErrBadHandle;
+  OfxBase* b = ofx_as_base(clipHandle);
+  if (b == nullptr || b->kind != OFX_KIND_CLIP_INST) return kOfxStatErrBadHandle;
+  OfxClipInst* clip = reinterpret_cast<OfxClipInst*>(b);
+  OfxInstance* inst = clip->instance;
+  if (inst == nullptr) return kOfxStatFailed;
+
+  const int depth = ofx_instance_gl_depth(inst);
+  GLuint tex = 0;
+  if (clip->is_output) {
+    tex = GLuint(inst->gl_output_texture);
+    if (tex == 0 || inst->gl_output_fbo == 0) return kOfxStatFailed;
+
+    // The output clip is the render target. Bind it before the plug-in draws.
+    QOpenGLContext* ctx = QOpenGLContext::currentContext();
+    if (ctx == nullptr) return kOfxStatFailed;
+    QOpenGLFunctions* f = ctx->functions();
+    f->glBindFramebuffer(GL_FRAMEBUFFER, inst->gl_output_fbo);
+    f->glViewport(0, 0, inst->width, inst->height);
+  } else {
+    if (!inst->has_input || inst->gl_input_texture == 0) return kOfxStatFailed;
+    if (format != nullptr && std::strcmp(format, ofx_gl_depth_string(depth)) != 0) {
+      return kOfxStatErrImageFormat;
+    }
+    tex = GLuint(inst->gl_input_texture);
+  }
+
+  const int w = inst->width;
+  const int h = inst->height;
+  if (w <= 0 || h <= 0) return kOfxStatFailed;
+  const int pw = (inst->project_width > 0) ? inst->project_width : w;
+  const int ph = (inst->project_height > 0) ? inst->project_height : h;
+
+  OfxTexture* texture = new OfxTexture();
+  texture->instance = inst;
+  texture->texture = tex;
+  texture->is_output = clip->is_output;
+  texture->owns_texture = false;
+
+  OfxPropSet& p = texture->props;
+  p.set_string(kOfxPropType, 0, kOfxTypeImage);
+  p.set_int(kOfxImageEffectPropOpenGLTextureIndex, 0, int(tex));
+  p.set_int(kOfxImageEffectPropOpenGLTextureTarget, 0, int(GL_TEXTURE_2D));
+  p.set_string(kOfxImageEffectPropPixelDepth, 0, ofx_gl_depth_string(depth));
+  p.set_string(kOfxImageEffectPropComponents, 0, kOfxImageComponentRGBA);
+  p.set_string(kOfxImageEffectPropPreMultiplication, 0, kOfxImagePreMultiplied);
+  p.set_double(kOfxImageEffectPropRenderScale, 0, double(w) / double(pw));
+  p.set_double(kOfxImageEffectPropRenderScale, 1, double(h) / double(ph));
+  p.set_double(kOfxImagePropPixelAspectRatio, 0, 1.0);
+  p.set_int(kOfxImagePropBounds, 0, 0);
+  p.set_int(kOfxImagePropBounds, 1, 0);
+  p.set_int(kOfxImagePropBounds, 2, w);
+  p.set_int(kOfxImagePropBounds, 3, h);
+  p.set_int(kOfxImagePropRegionOfDefinition, 0, 0);
+  p.set_int(kOfxImagePropRegionOfDefinition, 1, 0);
+  p.set_int(kOfxImagePropRegionOfDefinition, 2, w);
+  p.set_int(kOfxImagePropRegionOfDefinition, 3, h);
+  const int bytes_per_pixel = (depth == 3) ? 16 : ((depth == 1 || depth == 2) ? 8 : 4);
+  p.set_int(kOfxImagePropRowBytes, 0, w * bytes_per_pixel);
+  p.set_string(kOfxImagePropField, 0, kOfxImageFieldNone);
+  p.set_string(kOfxImagePropUniqueIdentifier, 0,
+               std::string(clip->is_output ? "olive_gl_out_" : "olive_gl_in_") + clip->name + "_" + std::to_string(time));
+
+  inst->live_textures.push_back(texture);
+  *textureHandle = ofx_ps_handle(&texture->props);
+  return kOfxStatOK;
+}
+
+static OfxStatus ofx_clip_free_texture(OfxPropertySetHandle textureHandle) {
+  if (textureHandle == nullptr) return kOfxStatErrBadHandle;
+  OfxPropSet* ps = ofx_ps_from_handle(textureHandle);
+  if (ps == nullptr || ps->owner == nullptr) return kOfxStatErrBadHandle;
+  OfxBase* b = static_cast<OfxBase*>(ps->owner);
+  if (b->kind != OFX_KIND_TEXTURE) return kOfxStatErrBadHandle;
+
+  OfxTexture* texture = reinterpret_cast<OfxTexture*>(b);
+  if (texture->instance != nullptr) {
+    std::vector<OfxTexture*>& live = texture->instance->live_textures;
+    for (size_t i = 0; i < live.size(); i++) {
+      if (live[i] == texture) {
+        live[i] = nullptr;
+        break;
+      }
+    }
+  }
+  if (texture->owns_texture && texture->texture != 0) {
+    QOpenGLContext* ctx = QOpenGLContext::currentContext();
+    if (ctx != nullptr) {
+      GLuint t = GLuint(texture->texture);
+      ctx->functions()->glDeleteTextures(1, &t);
+    }
+  }
+  delete texture;
+  return kOfxStatOK;
+}
+
+static OfxStatus ofx_gl_flush_resources() {
+  return kOfxStatReplyDefault;
+}
+
+static OfxImageEffectOpenGLRenderSuiteV1 g_opengl_suite = {
+  ofx_clip_load_texture,
+  ofx_clip_free_texture,
+  ofx_gl_flush_resources
+};
+
+/* ============================================================================
  * Suite tables and host
  * ========================================================================== */
 
@@ -1237,6 +1543,31 @@ static OfxTimeLineSuiteV1 g_timeline_suite = {
   ofx_timeline_get_time_bounds
 };
 
+// Minimal interact suite. This host does not create custom interactive overlays, but some plug-ins
+// require the suite to be present before they will describe themselves.
+static OfxStatus ofx_interact_swap_buffers(OfxInteractHandle interactInstance) {
+  (void)interactInstance;
+  return kOfxStatReplyDefault;
+}
+
+static OfxStatus ofx_interact_redraw(OfxInteractHandle interactInstance) {
+  (void)interactInstance;
+  return kOfxStatReplyDefault;
+}
+
+static OfxStatus ofx_interact_get_property_set(OfxInteractHandle interactInstance,
+                                                OfxPropertySetHandle* property) {
+  (void)interactInstance;
+  if (property != nullptr) *property = nullptr;
+  return kOfxStatErrUnsupported;
+}
+
+static OfxInteractSuiteV1 g_interact_suite = {
+  ofx_interact_swap_buffers,
+  ofx_interact_redraw,
+  ofx_interact_get_property_set
+};
+
 static OfxHost g_ofx_host;
 static OfxPropSet g_ofx_host_props;
 static bool g_ofx_host_ready = false;
@@ -1255,6 +1586,8 @@ static const void* ofx_fetch_suite(OfxPropertySetHandle host, const char* suiteN
     return nullptr;
   }
   if (std::strcmp(suiteName, kOfxTimeLineSuite) == 0 && suiteVersion == 1) return &g_timeline_suite;
+  if (std::strcmp(suiteName, kOfxInteractSuite) == 0 && suiteVersion == 1) return &g_interact_suite;
+  if (std::strcmp(suiteName, kOfxOpenGLRenderSuite) == 0 && suiteVersion == 1) return &g_opengl_suite;
   return nullptr;
 }
 
@@ -1262,19 +1595,22 @@ static void ofx_init_host() {
   OfxPropSet& h = g_ofx_host_props;
   h.owner = nullptr;
   h.set_string(kOfxPropType, 0, kOfxTypeImageEffectHost);
-  h.set_string(kOfxPropName, 0, "OlivePLUS");
+  // Some OFX plug-ins, including Red Giant Universe, return kOfxStatErrMissingHostFeature when
+  // the host name is not one they recognize. Use a compatible host name and keep OlivePLUS as
+  // the display label.
+  h.set_string(kOfxPropName, 0, "Resolve");
   h.set_string(kOfxPropLabel, 0, "OlivePLUS");
   h.set_int(kOfxPropVersion, 0, 1);
   h.set_int(kOfxPropVersion, 1, 1);
-  h.set_int(kOfxPropVersion, 2, 1);
-  h.set_string(kOfxPropVersionLabel, 0, "1.1.1 Alpha");
+  h.set_int(kOfxPropVersion, 2, 2);
+  h.set_string(kOfxPropVersionLabel, 0, "1.1.2 Alpha");
   h.set_int(kOfxPropAPIVersion, 0, 1);
   h.set_int(kOfxPropAPIVersion, 1, 4);
   h.set_string(kOfxImageEffectPropSupportedPixelDepths, 0, kOfxBitDepthFloat);
   h.set_string(kOfxImageEffectPropSupportedPixelDepths, 1, kOfxBitDepthByte);
   h.set_string(kOfxImageEffectPropSupportedComponents, 0, kOfxImageComponentRGBA);
   h.set_int(kOfxImageEffectPropSupportsOverlays, 0, 0);
-  h.set_string(kOfxImageEffectPropOpenGLRenderSupported, 0, "false");
+  h.set_string(kOfxImageEffectPropOpenGLRenderSupported, 0, "true");
   h.set_string(kOfxImageEffectPropCPURenderSupported, 0, "true");
   h.set_string(kOfxImageEffectPropCudaRenderSupported, 0, "false");
   h.set_string(kOfxImageEffectPropMetalRenderSupported, 0, "false");
@@ -1883,6 +2219,8 @@ static void ofx_resolve_sections(OfxPluginInfo& info) {
 }
 
 static void ofx_register_plugin(QLibrary* library, OfxPlugin* plugin, const QString& bundle_path) {
+  OfxGLContextGuard gl_context_guard;
+  const std::string id(plugin->pluginIdentifier != nullptr ? plugin->pluginIdentifier : "");
   if (plugin->setHost != nullptr) plugin->setHost(&g_ofx_host);
 
   OfxStatus st = plugin->mainEntry(kOfxActionLoad, nullptr, nullptr, nullptr);
@@ -1893,7 +2231,6 @@ static void ofx_register_plugin(QLibrary* library, OfxPlugin* plugin, const QStr
 
   std::unique_ptr<OfxEffectDesc> desc(new OfxEffectDesc());
   const std::string bundle_utf8(bundle_path.toUtf8().constData());
-  const std::string id(plugin->pluginIdentifier != nullptr ? plugin->pluginIdentifier : "");
   desc->props.set_string(kOfxPropType, 0, kOfxTypeImageEffect);
   desc->props.set_pointer(kOfxImageEffectPropPluginHandle, 0, plugin);
   desc->props.set_string(kOfxPluginPropFilePath, 0, bundle_utf8);
@@ -1980,6 +2317,46 @@ static void ofx_register_plugin(QLibrary* library, OfxPlugin* plugin, const QStr
   if (entry->desc->props.get_string(kOfxImageEffectPluginPropGrouping, 0, &s)) info.grouping = s;
   int iv = 0;
   if (entry->desc->props.get_int(kOfxImageEffectPluginPropSingleInstance, 0, &iv)) info.single_instance = (iv != 0);
+
+  // GPU and CPU render capabilities. Old plug-ins do not set these properties; they are treated as
+  // CPU-only, which keeps their existing behaviour unchanged.
+  if (entry->desc->props.get_string(kOfxImageEffectPropOpenGLRenderSupported, 0, &s)) {
+    info.supports_opengl = (s == "true" || s == "needed");
+    info.needs_opengl = (s == "needed");
+  }
+  if (entry->desc->props.get_string(kOfxImageEffectPropCPURenderSupported, 0, &s)) {
+    info.supports_cpu = (s != "false");
+  }
+  if (info.needs_opengl) info.supports_cpu = false;
+
+  info.gl_depth = 0; // shader plug-ins often leave the depth unset; byte is the host default
+  bool has_gl_depth = false;
+  bool gl_byte = false;
+  bool gl_short = false;
+  bool gl_half = false;
+  bool gl_float = false;
+  for (int k = 0; ; k++) {
+    std::string d;
+    if (!entry->desc->props.get_string(kOfxOpenGLPropPixelDepth, k, &d)) break;
+    has_gl_depth = true;
+    if (d == kOfxBitDepthByte) gl_byte = true;
+    else if (d == kOfxBitDepthShort) gl_short = true;
+    else if (d == kOfxBitDepthHalf) gl_half = true;
+    else if (d == kOfxBitDepthFloat) gl_float = true;
+  }
+  if (has_gl_depth) {
+    if (gl_byte) info.gl_depth = 0;
+    else if (gl_short) info.gl_depth = 1;
+    else if (gl_half) info.gl_depth = 2;
+    else if (gl_float) info.gl_depth = 3;
+    else info.gl_depth = -1;
+  }
+
+  if (!info.supports_cpu && (!info.supports_opengl || info.gl_depth < 0)) {
+    qWarning() << "OFX: plugin" << QString::fromStdString(id)
+               << "needs a GPU render path this host cannot provide";
+    return;
+  }
 
   std::vector<std::string> depths;
   for (int k = 0; ; k++) {
@@ -2286,6 +2663,9 @@ OfxInstance* ofx_instance_create(int plugin_index, double fps, int width, int he
     inst->params.push_back(std::move(pi));
   }
 
+  // Plug-ins may create their own OpenGL context during instance creation.
+  OfxGLContextGuard gl_context_guard;
+
   OfxInstance* raw = inst.release();
   OfxStatus st = entry->plugin->mainEntry(kOfxActionCreateInstance, raw, nullptr, nullptr);
   raw->created = (st == kOfxStatOK || st == kOfxStatReplyDefault);
@@ -2326,7 +2706,12 @@ void ofx_instance_destroy(OfxInstance* inst) {
     delete inst->live_images[i];
   }
   inst->live_images.clear();
+  for (size_t i = 0; i < inst->live_textures.size(); i++) {
+    delete inst->live_textures[i];
+  }
+  inst->live_textures.clear();
   if (inst->created && inst->entry != nullptr && inst->entry->plugin != nullptr && inst->entry->plugin->mainEntry != nullptr) {
+    OfxGLContextGuard gl_context_guard;
     inst->entry->plugin->mainEntry(kOfxActionDestroyInstance, inst, nullptr, nullptr);
   }
   delete inst;
@@ -2432,6 +2817,11 @@ bool ofx_render_frame(OfxInstance* inst, double time_frames, double fps, int wid
     else std::memset(out_topdown, 0, bytes);
     return false;
   }
+  if (!ofx_instance_supports_cpu(inst)) {
+    if (in_topdown != nullptr && has_input) std::memcpy(out_topdown, in_topdown, bytes);
+    else std::memset(out_topdown, 0, bytes);
+    return false;
+  }
 
   if (fps <= 0.0) fps = 30.0;
   inst->width = width;
@@ -2494,6 +2884,9 @@ bool ofx_render_frame(OfxInstance* inst, double time_frames, double fps, int wid
   p.set_double(kOfxImageEffectPropProjectSize, 1, double(project_height));
   p.set_double(kOfxImageEffectPropProjectExtent, 0, double(project_width));
   p.set_double(kOfxImageEffectPropProjectExtent, 1, double(project_height));
+
+  // Restore the host OpenGL context after the plug-in render calls (see OfxGLContextGuard).
+  OfxGLContextGuard gl_context_guard;
 
   OfxPlugin* plugin = inst->entry->plugin;
 
@@ -2562,4 +2955,258 @@ bool ofx_render_frame(OfxInstance* inst, double time_frames, double fps, int wid
     });
   }
   return true;
+}
+
+static void ofx_gl_setup_texture(QOpenGLFunctions* f, GLuint tex, int width, int height, int depth) {
+  GLint internal_format = GL_RGBA;
+  GLenum type = GL_UNSIGNED_BYTE;
+  if (depth == 1) {
+    internal_format = GL_RGBA16;
+    type = GL_UNSIGNED_SHORT;
+  } else if (depth == 2) {
+    internal_format = GL_RGBA16F;
+    type = GL_FLOAT;
+  } else if (depth == 3) {
+    internal_format = GL_RGBA32F;
+    type = GL_FLOAT;
+  }
+  f->glBindTexture(GL_TEXTURE_2D, tex);
+  f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  f->glTexImage2D(GL_TEXTURE_2D, 0, internal_format, width, height, 0, GL_RGBA, type, nullptr);
+  f->glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+static void ofx_gl_prepare_plugin_target(QOpenGLFunctions* f, GLuint fbo, int width, int height) {
+  f->glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  f->glViewport(0, 0, width, height);
+  f->glDisable(GL_BLEND);
+  f->glDisable(GL_DEPTH_TEST);
+  f->glDisable(GL_SCISSOR_TEST);
+  f->glDisable(GL_STENCIL_TEST);
+  f->glDisable(GL_CULL_FACE);
+  f->glDisable(GL_TEXTURE_2D);
+  f->glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+  f->glUseProgram(0);
+  f->glActiveTexture(GL_TEXTURE0);
+  f->glBindTexture(GL_TEXTURE_2D, 0);
+  // Plug-ins such as the OpenFX OpenGL example draw to the current viewport in pixel coordinates.
+  glMatrixMode(GL_PROJECTION);
+  glLoadIdentity();
+  glOrtho(0.0, double(width), 0.0, double(height), -1.0, 1.0);
+  glMatrixMode(GL_MODELVIEW);
+  glLoadIdentity();
+}
+
+bool ofx_render_frame_gl(OfxInstance* inst, double time_frames, double fps, int width, int height,
+                         unsigned int input_texture, unsigned int output_texture, bool has_input) {
+  if (inst == nullptr || output_texture == 0 || width <= 0 || height <= 0) return false;
+  if (!inst->created || inst->entry == nullptr || inst->entry->plugin == nullptr || inst->entry->plugin->mainEntry == nullptr) return false;
+  if (!ofx_instance_supports_opengl(inst)) return false;
+  const int gl_depth = ofx_instance_gl_depth(inst);
+  if (gl_depth < 0) return false;
+
+  QOpenGLContext* ctx = QOpenGLContext::currentContext();
+  if (ctx == nullptr) return false;
+  QOpenGLFunctions* f = ctx->functions();
+  if (f == nullptr) return false;
+
+  // Restore the host OpenGL context after the plug-in render calls (see OfxGLContextGuard).
+  OfxGLContextGuard gl_context_guard;
+
+  if (fps <= 0.0) fps = 30.0;
+  inst->width = width;
+  inst->height = height;
+  inst->fps = fps;
+  inst->time_frames = time_frames;
+  inst->has_input = has_input;
+  inst->in_ptr = nullptr;
+  inst->out_ptr = nullptr;
+
+  const int project_width = (inst->project_width > 0) ? inst->project_width : width;
+  const int project_height = (inst->project_height > 0) ? inst->project_height : height;
+  const double sx = double(width) / double(project_width);
+  const double sy = double(height) / double(project_height);
+
+  OfxPropSet& p = inst->props;
+  p.set_double(kOfxPropTime, 0, time_frames);
+  p.set_double(kOfxImageEffectPropFrameRate, 0, fps);
+  p.set_double(kOfxImageEffectPropRenderScale, 0, sx);
+  p.set_double(kOfxImageEffectPropRenderScale, 1, sy);
+  p.set_double(kOfxImageEffectPropRegionOfInterest, 0, 0.0);
+  p.set_double(kOfxImageEffectPropRegionOfInterest, 1, 0.0);
+  p.set_double(kOfxImageEffectPropRegionOfInterest, 2, double(project_width));
+  p.set_double(kOfxImageEffectPropRegionOfInterest, 3, double(project_height));
+  p.set_double(kOfxImageEffectPropProjectSize, 0, double(project_width));
+  p.set_double(kOfxImageEffectPropProjectSize, 1, double(project_height));
+  p.set_double(kOfxImageEffectPropProjectExtent, 0, double(project_width));
+  p.set_double(kOfxImageEffectPropProjectExtent, 1, double(project_height));
+
+  // Save the OpenGL state that the compositor relies on. Plug-ins are allowed to change GL state.
+  glPushAttrib(GL_ALL_ATTRIB_BITS);
+  GLint prev_matrix_mode = GL_MODELVIEW;
+  glGetIntegerv(GL_MATRIX_MODE, &prev_matrix_mode);
+  GLfloat prev_projection[16];
+  GLfloat prev_modelview[16];
+  GLfloat prev_texture_matrix[16];
+  glGetFloatv(GL_PROJECTION_MATRIX, prev_projection);
+  glGetFloatv(GL_MODELVIEW_MATRIX, prev_modelview);
+  glGetFloatv(GL_TEXTURE_MATRIX, prev_texture_matrix);
+
+  GLint prev_draw_fbo = 0;
+  GLint prev_read_fbo = 0;
+  GLint prev_viewport[4] = { 0, 0, width, height };
+  GLint prev_active_tex = GL_TEXTURE0;
+  GLint prev_tex0 = 0;
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev_draw_fbo);
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_read_fbo);
+  glGetIntegerv(GL_VIEWPORT, prev_viewport);
+  glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active_tex);
+  f->glActiveTexture(GL_TEXTURE0);
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex0);
+
+  GLuint in_stage = 0;
+  GLuint out_stage = 0;
+  GLuint fbo = 0;
+  bool attached = false;
+  bool rendered_ok = false;
+  OfxStatus status = kOfxStatFailed;
+  OfxPlugin* plugin = inst->entry->plugin;
+
+  do {
+    if (has_input && input_texture != 0) {
+      f->glGenTextures(1, &in_stage);
+      if (in_stage == 0) break;
+      ofx_gl_setup_texture(f, in_stage, width, height, gl_depth);
+    }
+
+    f->glGenTextures(1, &out_stage);
+    if (out_stage == 0) break;
+    ofx_gl_setup_texture(f, out_stage, width, height, gl_depth);
+
+    f->glGenFramebuffers(1, &fbo);
+    if (fbo == 0) break;
+
+    if (in_stage != 0) {
+      if (!ofx_gl_flip_copy(f, GLuint(input_texture), fbo, in_stage, width, height)) break;
+    }
+
+    f->glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    f->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, out_stage, 0);
+    if (f->glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) break;
+    f->glViewport(0, 0, width, height);
+    f->glDisable(GL_BLEND);
+    f->glDisable(GL_SCISSOR_TEST);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    inst->gl_input_texture = in_stage;
+    inst->gl_output_texture = out_stage;
+    inst->gl_output_fbo = fbo;
+    p.set_int(kOfxImageEffectPropOpenGLTextureIndex, 0, int(out_stage));
+    p.set_int(kOfxImageEffectPropOpenGLTextureTarget, 0, int(GL_TEXTURE_2D));
+
+    ofx_gl_prepare_plugin_target(f, fbo, width, height);
+    OfxStatus attach_st = plugin->mainEntry(kOfxActionOpenGLContextAttached, inst, nullptr, nullptr);
+    if (attach_st != kOfxStatOK && attach_st != kOfxStatReplyDefault) {
+      if (!inst->gl_failed_reported) {
+        qWarning() << "OFX: OpenGL context attach failed for"
+                   << QString::fromStdString(inst->entry->info.identifier) << int(attach_st);
+        inst->gl_failed_reported = true;
+      }
+      break;
+    }
+    attached = true;
+
+    OfxPropSet seq_args;
+    seq_args.set_double(kOfxImageEffectPropFrameRange, 0, time_frames);
+    seq_args.set_double(kOfxImageEffectPropFrameRange, 1, time_frames);
+    seq_args.set_double(kOfxImageEffectPropFrameStep, 0, 1.0);
+    seq_args.set_int(kOfxPropIsInteractive, 0, 0);
+    seq_args.set_double(kOfxImageEffectPropRenderScale, 0, sx);
+    seq_args.set_double(kOfxImageEffectPropRenderScale, 1, sy);
+    seq_args.set_int(kOfxImageEffectPropSequentialRenderStatus, 0, 0);
+    seq_args.set_int(kOfxImageEffectPropInteractiveRenderStatus, 0, 0);
+    seq_args.set_int(kOfxImageEffectPropOpenGLEnabled, 0, 1);
+    seq_args.set_int(kOfxImageEffectPropOpenGLTextureIndex, 0, int(out_stage));
+    seq_args.set_int(kOfxImageEffectPropOpenGLTextureTarget, 0, int(GL_TEXTURE_2D));
+
+    // Set up the default render target once at the start of the sequence. Do not reset GL state
+    // between BeginSequenceRender, Render and EndSequenceRender so plug-in state carries over.
+    ofx_gl_prepare_plugin_target(f, fbo, width, height);
+    plugin->mainEntry(kOfxImageEffectActionBeginSequenceRender, inst, ofx_ps_handle(&seq_args), nullptr);
+
+    OfxPropSet render_args;
+    render_args.set_double(kOfxPropTime, 0, time_frames);
+    render_args.set_string(kOfxImageEffectPropFieldToRender, 0, kOfxImageFieldNone);
+    render_args.set_int(kOfxImageEffectPropRenderWindow, 0, 0);
+    render_args.set_int(kOfxImageEffectPropRenderWindow, 1, 0);
+    render_args.set_int(kOfxImageEffectPropRenderWindow, 2, width);
+    render_args.set_int(kOfxImageEffectPropRenderWindow, 3, height);
+    render_args.set_double(kOfxImageEffectPropRenderScale, 0, sx);
+    render_args.set_double(kOfxImageEffectPropRenderScale, 1, sy);
+    render_args.set_int(kOfxImageEffectPropSequentialRenderStatus, 0, 0);
+    render_args.set_int(kOfxImageEffectPropInteractiveRenderStatus, 0, 0);
+    render_args.set_int(kOfxImageEffectPropRenderQualityDraft, 0, 0);
+    render_args.set_int(kOfxImageEffectPropOpenGLEnabled, 0, 1);
+    render_args.set_int(kOfxImageEffectPropOpenGLTextureIndex, 0, int(out_stage));
+    render_args.set_int(kOfxImageEffectPropOpenGLTextureTarget, 0, int(GL_TEXTURE_2D));
+
+    status = plugin->mainEntry(kOfxImageEffectActionRender, inst, ofx_ps_handle(&render_args), nullptr);
+
+    plugin->mainEntry(kOfxImageEffectActionEndSequenceRender, inst, ofx_ps_handle(&seq_args), nullptr);
+
+    plugin->mainEntry(kOfxActionOpenGLContextDetached, inst, nullptr, nullptr);
+    attached = false;
+
+    if (status != kOfxStatOK && status != kOfxStatReplyDefault) {
+      if (!inst->gl_failed_reported) {
+        qWarning() << "OFX: OpenGL render failed for"
+                   << QString::fromStdString(inst->entry->info.identifier) << int(status);
+        inst->gl_failed_reported = true;
+      }
+      break;
+    }
+
+    rendered_ok = ofx_gl_flip_copy(f, out_stage, fbo, output_texture, width, height);
+  } while (false);
+
+  if (attached) {
+    plugin->mainEntry(kOfxActionOpenGLContextDetached, inst, nullptr, nullptr);
+  }
+
+  for (size_t i = 0; i < inst->live_textures.size(); i++) {
+    delete inst->live_textures[i];
+  }
+  inst->live_textures.clear();
+  inst->gl_input_texture = 0;
+  inst->gl_output_texture = 0;
+  inst->gl_output_fbo = 0;
+  p.reset(kOfxImageEffectPropOpenGLTextureIndex);
+  p.reset(kOfxImageEffectPropOpenGLTextureTarget);
+
+  if (out_stage != 0) f->glDeleteTextures(1, &out_stage);
+  if (in_stage != 0) f->glDeleteTextures(1, &in_stage);
+  if (fbo != 0) f->glDeleteFramebuffers(1, &fbo);
+
+  glMatrixMode(GL_PROJECTION);
+  glLoadMatrixf(prev_projection);
+  glMatrixMode(GL_MODELVIEW);
+  glLoadMatrixf(prev_modelview);
+  glMatrixMode(GL_TEXTURE);
+  glLoadMatrixf(prev_texture_matrix);
+  glMatrixMode(prev_matrix_mode);
+
+  f->glActiveTexture(GL_TEXTURE0);
+  f->glBindTexture(GL_TEXTURE_2D, GLuint(prev_tex0));
+  f->glActiveTexture(GLenum(prev_active_tex));
+  f->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(prev_draw_fbo));
+  f->glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(prev_read_fbo));
+  f->glViewport(prev_viewport[0], prev_viewport[1], prev_viewport[2], prev_viewport[3]);
+  glPopAttrib();
+
+  return rendered_ok;
 }

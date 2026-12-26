@@ -98,6 +98,8 @@ set(OLIVE_SOURCES
   dialogs/clippropertiesdialog.h
   dialogs/debugdialog.cpp
   dialogs/debugdialog.h
+  dialogs/effectpresetdialog.cpp
+  dialogs/effectpresetdialog.h
   dialogs/demonotice.cpp
   dialogs/demonotice.h
   dialogs/exportdialog.cpp
@@ -218,6 +220,8 @@ set(OLIVE_SOURCES
   effects/effectgizmo.h
   effects/effectloaders.cpp
   effects/effectloaders.h
+  effects/effectpresets.cpp
+  effects/effectpresets.h
   effects/effectrow.cpp
   effects/effectrow.h
   effects/keyframe.cpp

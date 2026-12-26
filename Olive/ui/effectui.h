@@ -199,6 +199,8 @@ private slots:
    * @brief Slot for titlebar's right-click signal to show a context menu for extra Effect functions.
    */
   void show_context_menu(const QPoint&);
+  void show_preset_chooser();
+  void show_preset_saver();
 };
 
 #endif // EFFECTUI_H

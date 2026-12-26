@@ -153,6 +153,12 @@ TextEffect::TextEffect(Clip* c, const EffectMeta* em) :
   variable_axes = new VariableAxesField(variable_axes_row, "variableaxes", set_font_combobox);
   variable_axes->SetColumnSpan(2);
 
+  // Tracking is also appended at the end to keep saved project row positions unchanged.
+  EffectRow* tracking_row = new EffectRow(this, tr("Tracking"));
+  tracking_val = new DoubleField(tracking_row, "tracking");
+  tracking_val->SetColumnSpan(2);
+  tracking_val->SetDefault(0);
+
   outline_enable(false);
   shadow_enable(false);
 
@@ -182,6 +188,10 @@ void TextEffect::redraw(double timecode) {
   int width = img.width() - padding * 2;
   int height = img.height() - padding * 2;
 
+  const double tracking_value = tracking_val->GetDoubleAt(timecode);
+  const double tracking = qIsFinite(tracking_value)
+      ? qBound(-10000.0, tracking_value, 10000.0) : 0.0;
+
   // set font
   const QString family = set_font_combobox->GetFontAt(timecode);
   font.setStyleHint(QFont::Helvetica, QFont::PreferAntialias);
@@ -200,8 +210,95 @@ void TextEffect::redraw(double timecode) {
     }
   }
 
+  struct QtTextLayout {
+    QVector<QString> chars;
+    QVector<double> x_offsets;
+    double width;
+    QtTextLayout() : width(0.0) {}
+  };
+
+  // Lay out a string one character at a time with the font's kerning and tracking. Negative
+  // tracking closes the gaps between glyphs but is limited so glyphs do not overlap.
+  auto qt_layout = [&](const QString& s) -> QtTextLayout {
+    QtTextLayout layout;
+    const QVector<uint> code_points = s.toUcs4();
+    const int count = code_points.size();
+    if (count <= 0) return layout;
+
+    layout.chars.reserve(count);
+    for (int c = 0; c < count; c++) {
+      layout.chars.append(QString::fromUcs4(code_points.constData() + c, 1));
+    }
+
+    QVector<double> advances(count, 0.0);
+    QVector<double> kerns(qMax(0, count - 1), 0.0);
+    QVector<double> positions(count, 0.0);
+    for (int c = 0; c < count; c++) {
+      advances[c] = double(fm.width(layout.chars.at(c)));
+    }
+    for (int c = 0; c + 1 < count; c++) {
+      const QString pair = layout.chars.at(c) + layout.chars.at(c + 1);
+      const double kern = double(fm.width(pair)) - advances.at(c) - advances.at(c + 1);
+      if (qIsFinite(kern)) kerns[c] = kern;
+    }
+    double pen = 0.0;
+    for (int c = 0; c < count; c++) {
+      if (c > 0) pen += kerns.at(c - 1);
+      positions[c] = pen;
+      pen += advances.at(c);
+    }
+
+    double effective_tracking = tracking;
+    if (tracking < 0.0 && count > 1) {
+      double limit = -1e18;
+      bool have_pair = false;
+      int previous_visible = -1;
+      double previous_right = 0.0;
+      for (int c = 0; c < count; c++) {
+        QPainterPath glyph;
+        glyph.addText(0, 0, font, layout.chars.at(c));
+        const QRectF bounds = glyph.boundingRect();
+        if (bounds.width() <= 0.0 || bounds.height() <= 0.0) continue;
+        const double left = positions.at(c) + bounds.left();
+        const double right = left + bounds.width();
+        if (previous_visible >= 0) {
+          const int gaps = c - previous_visible;
+          const double gap = left - previous_right;
+          const double pair_limit = (gap > 0.0) ? -gap / double(gaps) : 0.0;
+          if (!have_pair || pair_limit > limit) limit = pair_limit;
+          have_pair = true;
+        }
+        previous_visible = c;
+        previous_right = right;
+      }
+      if (have_pair) effective_tracking = qMax(tracking, limit);
+    }
+
+    layout.x_offsets.resize(count);
+    for (int c = 0; c < count; c++) {
+      layout.x_offsets[c] = positions.at(c) + double(c) * effective_tracking;
+    }
+    layout.width = positions.at(count - 1) + advances.at(count - 1)
+        + double(count - 1) * effective_tracking;
+    return layout;
+  };
+
   auto measure_text = [&](const QString& s) -> double {
-    return use_variable_font ? variable_renderer_.Advance(s) : double(fm.width(s));
+    if (use_variable_font) return variable_renderer_.Advance(s, tracking);
+    if (qFuzzyIsNull(tracking)) return double(fm.width(s));
+    return qt_layout(s).width;
+  };
+  auto add_text_path = [&](QPainterPath& target, const QString& s, double x, double y) {
+    if (use_variable_font) {
+      target.addPath(variable_renderer_.PathForText(s, x, y, tracking));
+    } else if (qFuzzyIsNull(tracking)) {
+      target.addText(x, y, font, s);
+    } else {
+      const QtTextLayout layout = qt_layout(s);
+      for (int c = 0; c < layout.chars.size(); c++) {
+        target.addText(x + layout.x_offsets.at(c), y, font, layout.chars.at(c));
+      }
+    }
   };
   const double line_height = use_variable_font ? variable_renderer_.Height() : double(fm.height());
   const double line_ascent = use_variable_font ? variable_renderer_.Ascent() : double(fm.ascent());
@@ -296,11 +393,7 @@ void TextEffect::redraw(double timecode) {
       break;
     }
 
-    if (use_variable_font) {
-      path.addPath(variable_renderer_.PathForText(lines.at(i), text_x, text_y));
-    } else {
-      path.addText(text_x, text_y, font, lines.at(i));
-    }
+    add_text_path(path, lines.at(i), text_x, text_y);
   }
 
   const double pos_x = position_x->GetDoubleAt(timecode);

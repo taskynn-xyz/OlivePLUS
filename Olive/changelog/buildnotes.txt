@@ -1,4 +1,4 @@
-OlivePLUS 1.1.1 (December 2026) - custom Windows x64 build
+OlivePLUS 1.1.2 (December 2026) - custom Windows x64 build
 ==========================================
 
 Local source modifications in this build
@@ -836,3 +836,16 @@ settings and cache inside this folder instead of %APPDATA%.
       the content instead of stretching headers or effect rows. open_effect inserts new
       effects before the trailing stretch.
     - Files: ui/collapsiblewidget.cpp/.h, ui/effectui.cpp, panels/effectcontrols.cpp.
+
+45. OlivePLUS 1.1.2 feature drop (December 2026)
+    - Effect and generator presets: compact preset chooser and preset saver on effect headers,
+      stored in the user's Olive data folder and restored with all saved parameter values/keyframes.
+    - Text tracking now spaces glyphs consistently and respects pair kerning; negative tracking
+      is limited so glyphs do not overlap.
+    - OFX OpenGL-capable plug-ins render on the GPU when supported, with CPU fallback. Restore
+      the host OpenGL context after plug-ins that change it.
+    - Red Giant Universe compatibility: older OFX plug-ins that read one-value double properties
+      at index 1 receive the stored value, avoiding a zero frame rate and render hang.
+    - Files: dialogs/effectpresetdialog.cpp/.h, effects/effectpresets.cpp/.h, ui/effectui.cpp/.h,
+      ui/collapsiblewidget.cpp/.h, effects/internal/ofxhost.cpp/.h, effects/internal/ofxeffect.cpp/.h,
+      effects/internal/texteffect.cpp/.h, effects/variablefont.cpp/.h, rendering/renderfunctions.cpp.

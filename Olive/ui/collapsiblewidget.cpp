@@ -253,6 +253,13 @@ void CollapsibleWidget::SetCheckVisible(bool visible)
   enabled_check->setVisible(visible);
 }
 
+void CollapsibleWidget::AddHeaderWidget(QWidget* widget)
+{
+  if (widget != nullptr) {
+    title_bar_layout->addWidget(widget);
+  }
+}
+
 void CollapsibleWidget::set_button_icon(bool open) {
   collapse_button->setIcon(open ? olive::icon::DownArrow : olive::icon::RightArrow);
 }

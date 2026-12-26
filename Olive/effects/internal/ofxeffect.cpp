@@ -95,6 +95,20 @@ bool OfxEffect::CanRenderWithoutInput() const {
   return info_ != nullptr && info_->is_generator;
 }
 
+bool OfxEffect::SupportsOpenGL() const {
+  if (info_ == nullptr) return false;
+  if (instance_ != nullptr) {
+    return ofx_instance_supports_opengl(instance_) && ofx_instance_gl_depth(instance_) >= 0;
+  }
+  return info_->supports_opengl && info_->gl_depth >= 0;
+}
+
+bool OfxEffect::SupportsCPU() const {
+  if (info_ == nullptr) return false;
+  if (instance_ != nullptr) return ofx_instance_supports_cpu(instance_);
+  return info_->supports_cpu;
+}
+
 void OfxEffect::destroy_instance() {
   if (instance_ != nullptr) {
     ofx_instance_destroy(instance_);
@@ -410,14 +424,7 @@ void OfxEffect::sync_params(double timecode) {
   }
 }
 
-bool OfxEffect::ProcessFrame(double timecode, int width, int height,
-                             int project_width, int project_height, double fps,
-                             const uint8_t* input_topdown, uint8_t* output_topdown, bool has_input) {
-  QMutexLocker locker(&mutex_);
-  if (info_ == nullptr || width <= 0 || height <= 0 || project_width <= 0 || project_height <= 0 || fps <= 0.0) {
-    return false;
-  }
-
+bool OfxEffect::EnsureInstance(int width, int height, int project_width, int project_height, double fps) {
   if (instance_ != nullptr && (inst_width_ != width || inst_height_ != height
                                || inst_project_width_ != project_width || inst_project_height_ != project_height
                                || !qFuzzyCompare(inst_fps_, fps))) {
@@ -431,7 +438,26 @@ bool OfxEffect::ProcessFrame(double timecode, int width, int height,
     inst_project_height_ = project_height;
     inst_fps_ = fps;
   }
-  if (instance_ == nullptr) return false;
+  return instance_ != nullptr;
+}
+
+bool OfxEffect::PrepareInstance(int width, int height, int project_width, int project_height, double fps) {
+  QMutexLocker locker(&mutex_);
+  if (info_ == nullptr || width <= 0 || height <= 0 || project_width <= 0 || project_height <= 0 || fps <= 0.0) {
+    return false;
+  }
+  return EnsureInstance(width, height, project_width, project_height, fps);
+}
+
+bool OfxEffect::ProcessFrame(double timecode, int width, int height,
+                             int project_width, int project_height, double fps,
+                             const uint8_t* input_topdown, uint8_t* output_topdown, bool has_input) {
+  QMutexLocker locker(&mutex_);
+  if (info_ == nullptr || width <= 0 || height <= 0 || project_width <= 0 || project_height <= 0 || fps <= 0.0) {
+    return false;
+  }
+  if (!EnsureInstance(width, height, project_width, project_height, fps)) return false;
+  if (!ofx_instance_supports_cpu(instance_)) return false;
 
   ofx_instance_set_param_callbacks(instance_, &ofx_effect_eval_cb,
                                    &ofx_effect_key_count_cb, &ofx_effect_key_time_cb, this);
@@ -440,8 +466,28 @@ bool OfxEffect::ProcessFrame(double timecode, int width, int height,
                           input_topdown, output_topdown, has_input);
 }
 
-bool OfxEffect::UploadOutput(int width, int height, const uint8_t* topdown) {
-  if (topdown == nullptr || width <= 0 || height <= 0) return false;
+bool OfxEffect::ProcessFrameGL(double timecode, int width, int height,
+                               int project_width, int project_height, double fps,
+                               unsigned int input_texture, bool has_input) {
+  QMutexLocker locker(&mutex_);
+  if (info_ == nullptr
+      || width <= 0 || height <= 0 || project_width <= 0 || project_height <= 0 || fps <= 0.0) {
+    return false;
+  }
+  if (QOpenGLContext::currentContext() == nullptr) return false;
+  if (!EnsureInstance(width, height, project_width, project_height, fps)) return false;
+  if (!ofx_instance_supports_opengl(instance_) || ofx_instance_gl_depth(instance_) < 0) return false;
+  if (!EnsureOutputTexture(width, height)) return false;
+
+  ofx_instance_set_param_callbacks(instance_, &ofx_effect_eval_cb,
+                                   &ofx_effect_key_count_cb, &ofx_effect_key_time_cb, this);
+  sync_params(timecode);
+  return ofx_render_frame_gl(instance_, timecode * fps, fps, width, height,
+                             input_texture, out_tex_->textureId(), has_input);
+}
+
+bool OfxEffect::EnsureOutputTexture(int width, int height) {
+  if (width <= 0 || height <= 0) return false;
   if (QOpenGLContext::currentContext() == nullptr) return false;
 
   if (out_tex_ == nullptr || out_tex_width_ != width || out_tex_height_ != height) {
@@ -456,6 +502,12 @@ bool OfxEffect::UploadOutput(int width, int height, const uint8_t* topdown) {
     out_tex_width_ = width;
     out_tex_height_ = height;
   }
+  return out_tex_ != nullptr && out_tex_->textureId() != 0;
+}
+
+bool OfxEffect::UploadOutput(int width, int height, const uint8_t* topdown) {
+  if (topdown == nullptr || width <= 0 || height <= 0) return false;
+  if (!EnsureOutputTexture(width, height)) return false;
 
   out_tex_->setData(0, QOpenGLTexture::RGBA, QOpenGLTexture::UInt8, topdown);
   return true;

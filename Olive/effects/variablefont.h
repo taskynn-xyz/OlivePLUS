@@ -58,12 +58,15 @@ public:
   double Descent() const;
   double Height() const;
 
-  double Advance(const QString& text);
+  double Advance(const QString& text, double tracking = 0.0);
 
   /**
    * @brief Build the outline path of a string at a given pen position and baseline
+   *
+   * tracking adds extra space between adjacent characters, in the same units as the glyph
+   * advances.
    */
-  QPainterPath PathForText(const QString& text, double x, double baseline_y);
+  QPainterPath PathForText(const QString& text, double x, double baseline_y, double tracking = 0.0);
 
 private:
   class Private;

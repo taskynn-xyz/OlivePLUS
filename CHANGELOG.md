@@ -4,6 +4,23 @@ Release summary for OlivePLUS. The in-app copy of the full list lives in **Help 
 (`Olive/changelog/changelog.html`), and the implementation notes in **Help → Build Notes**
 (`Olive/changelog/buildnotes.txt`).
 
+## 1.1.2 — December 2026
+
+### Features
+
+- **Effect and generator presets** — save parameter values as named presets, then choose and apply
+  them from the effect header. The chooser opens in a compact window. Presets include keyframes and
+  stay available between projects.
+
+### Fixes and improvements
+
+- **Text tracking and kerning** — tracking now changes the space between characters. Kerning keeps
+  letter pairs aligned, and negative tracking stops before letters overlap.
+- **OpenFX GPU rendering** — use an OFX plug-in's OpenGL renderer when available, with CPU rendering
+  as a fallback. Restore Olive's OpenGL context after plug-ins that switch it.
+- **Red Giant Universe hang** — handle older OFX plug-ins that read one-value properties at index 1,
+  so Universe effects do not receive a zero frame rate and stall rendering.
+
 ## 1.1.1 — December 2026
 
 ### Fixes

@@ -50,6 +50,7 @@ private:
   DoubleField* padding_field;
   DoubleField* position_x;
   DoubleField* position_y;
+  DoubleField* tracking_val;
 
   BoolField* outline_bool;
   DoubleField* outline_width;

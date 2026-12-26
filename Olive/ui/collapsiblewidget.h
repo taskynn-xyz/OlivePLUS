@@ -62,6 +62,7 @@ public:
   void SetExpanded(bool s);
   bool IsSelected();
   void SetCheckVisible(bool visible);
+  void AddHeaderWidget(QWidget* widget);
 protected:
   QCheckBox* enabled_check;
   CollapsibleWidgetHeader* title_bar;

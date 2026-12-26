@@ -317,9 +317,10 @@ GLuint draw_clip(QOpenGLFramebufferObject* fbo, GLuint texture, bool clear) {
   return fbo->texture();
 }
 
-// Runs an OFX (CPU) effect on the clip's current composited texture. The texture is drawn into a
-// temporary framebuffer and read back, the plug-in renders a new frame on the CPU and the result is
-// uploaded into a texture that becomes the new composite_texture.
+// Runs an OFX effect on the clip's current composited texture. Plug-ins that support OpenGL render
+// directly on textures with no CPU readback. Other plug-ins use the CPU path: the texture is drawn
+// into a temporary framebuffer and read back, the plug-in renders a new frame on the CPU and the
+// result is uploaded into a texture that becomes the new composite_texture.
 static void process_ofx_effect(Clip* c, Effect* e, double timecode, GLuint& composite_texture,
                                int space_width = 0, int space_height = 0) {
   OfxEffect* ofx = dynamic_cast<OfxEffect*>(e);
@@ -348,6 +349,23 @@ static void process_ofx_effect(Clip* c, Effect* e, double timecode, GLuint& comp
 
   double fps = (c->sequence != nullptr) ? c->sequence->frame_rate : 30.0;
   if (fps <= 0.0) fps = 30.0;
+
+  // Create the plug-in instance first so OpenGL and CPU support come from its instance properties.
+  if (!ofx->PrepareInstance(width, height, project_width, project_height, fps)) return;
+
+  // Prefer the GPU path when the plug-in and the current render context support it. If it fails and
+  // the plug-in has a CPU renderer, the existing CPU path below acts as a fallback.
+  if (ofx->SupportsOpenGL() && QOpenGLContext::currentContext() != nullptr) {
+    if (ofx->ProcessFrameGL(timecode, width, height, project_width, project_height, fps,
+                            has_input ? composite_texture : 0, has_input)) {
+      const GLuint tex = ofx->OutputTextureId();
+      if (tex != 0) {
+        composite_texture = tex;
+        return;
+      }
+    }
+  }
+  if (!ofx->SupportsCPU()) return;
 
   std::vector<unsigned char> in_buf;
   if (has_input) {

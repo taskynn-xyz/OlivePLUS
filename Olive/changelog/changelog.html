@@ -12,13 +12,30 @@ code { font-family: Consolas, monospace; }
 </head>
 <body>
 
-<h1>OlivePLUS 1.1.1</h1>
+<h1>OlivePLUS 1.1.2</h1>
 <p style="color:#666; margin-top:0;">December 2026 - Changes compared to vanilla Olive 0.1.2</p>
 
 <p>OlivePLUS is a fork of <b>Olive 0.1.2</b>, the last release of the original Olive non-linear
-video editor. Everything listed below is new or changed in OlivePLUS 1.1.1 (followed by the 1.1,
-1.0.2 and 1.0.1 sections); the upstream 0.1.2 feature set (timeline, project/media handling,
+video editor. Everything listed below is new or changed in OlivePLUS 1.1.2 (followed by the 1.1.1,
+1.1, 1.0.2 and 1.0.1 sections); the upstream 0.1.2 feature set (timeline, project/media handling,
 transitions, the original effects, export to FFmpeg formats) is still there underneath.</p>
+
+<h2>New in 1.1.2 (December 2026)</h2>
+<ul>
+  <li><b>Effect and generator presets</b> - save named parameter presets, then choose and apply them
+      from an effect header. The chooser opens in a compact window. Presets include keyframes and
+      stay available between projects.</li>
+  <li><b>Text tracking and kerning</b> - tracking changes the space between characters. Kerning
+      keeps letter pairs aligned, and negative tracking stops before letters overlap.</li>
+  <li><b>OpenFX GPU rendering</b> - use a plug-in's OpenGL renderer when available, with CPU rendering
+      as a fallback. Olive restores its OpenGL context after plug-ins that switch it.</li>
+</ul>
+
+<h2>Fixes in 1.1.2 (December 2026)</h2>
+<ul>
+  <li><b>Red Giant Universe hang</b> - handle older OFX plug-ins that read one-value properties at
+      index 1. Universe no longer gets a zero frame rate that can stall rendering.</li>
+</ul>
 
 <h2>Fixes in 1.1.1 (December 2026)</h2>
 <ul>

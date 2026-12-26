@@ -129,6 +129,8 @@ SOURCES += \
     effects/internal/voideffect.cpp \
     dialogs/texteditdialog.cpp \
     dialogs/debugdialog.cpp \
+    dialogs/effectpresetdialog.cpp \
+    effects/effectpresets.cpp \
     ui/viewerwindow.cpp \
     project/projectfilter.cpp \
     effects/internal/frei0reffect.cpp \
@@ -261,6 +263,8 @@ HEADERS += \
     effects/internal/voideffect.h \
     dialogs/texteditdialog.h \
     dialogs/debugdialog.h \
+    dialogs/effectpresetdialog.h \
+    effects/effectpresets.h \
     ui/viewerwindow.h \
     project/projectfilter.h \
     effects/internal/frei0reffect.h \
