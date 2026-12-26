@@ -14,7 +14,7 @@ STAGE_ROOT="$ROOT/stage/macos"
 APP="$STAGE_ROOT/OlivePLUS.app"
 CONTENTS="$APP/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
-EFFECTS_DIR="$MACOS_DIR/effects"
+EFFECTS_DIR="$CONTENTS/Resources/effects"
 
 rm -rf "$STAGE_ROOT"
 mkdir -p "$MACOS_DIR" "$CONTENTS/Resources" "$CONTENTS/Frameworks" \
@@ -24,6 +24,9 @@ chmod +x "$MACOS_DIR/OlivePLUS"
 cp -R "$ROOT/Olive/effects/shaders/." "$EFFECTS_DIR/"
 cp -R "$ROOT/Olive/effects/motionblur/." "$EFFECTS_DIR/motionblur/"
 cp -R "$ROOT/Olive/effects/community/." "$EFFECTS_DIR/community/"
+# Keep data out of Contents/MacOS (a code location for codesign). The app
+# looks for effects next to its executable, so link to Resources/effects.
+ln -s ../Resources/effects "$MACOS_DIR/effects"
 cp "$ROOT/Olive/packaging/macos/olive.icns" "$CONTENTS/Resources/olive.icns"
 cp "$ROOT/BUILD-NOTES.txt" "$CONTENTS/Resources/BUILD-NOTES.txt" 2>/dev/null || true
 cp "$ROOT/Olive/LICENSE" "$CONTENTS/Resources/LICENSE.txt" 2>/dev/null || true
