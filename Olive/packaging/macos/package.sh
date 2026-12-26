@@ -73,8 +73,11 @@ fi
 # Deploy the Qt frameworks and plugins into the app bundle.
 "$MACDEPLOYQT" "$APP" -always-overwrite -verbose=2
 
-# macdeployqt copies Qt and the non-Qt dylibs used by the app, plugins and
-# frameworks into Contents/Frameworks, and rewrites their load paths.
+# macdeployqt deploys Qt and copies non-Qt libraries, but copied libraries
+# can still contain absolute Homebrew paths, external rpaths, or unresolved
+# @rpath dependencies. Make the whole bundle self-contained.
+python3 "$SCRIPT_DIR/bundle_deps.py" "$APP"
+
 # Ad-hoc sign the finished bundle (the build is not notarized).
 codesign --force --deep --sign - "$APP"
 
