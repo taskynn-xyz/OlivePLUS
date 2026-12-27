@@ -192,6 +192,14 @@ jobs:
       - name: Package
         run: bash Olive/packaging/macos/package.sh OlivePLUS-macos.zip
 
+      - name: Verify packaged macOS archive
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/package"
+          mkdir -p "$RUNNER_TEMP/package"
+          unzip -q OlivePLUS-macos.zip -d "$RUNNER_TEMP/package"
+          bash Olive/packaging/macos/verify.sh "$RUNNER_TEMP/package/OlivePLUS.app"
+
       - uses: actions/upload-artifact@v4
         with:
           name: OlivePLUS-macos
@@ -265,29 +273,10 @@ jobs:
             *) echo "Unexpected version output: expected OlivePLUS ${APP_VERSION}"; exit 1 ;;
           esac
 
-  verify-macos:
-    name: Verify packaged macOS build
-    needs: macos
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: OlivePLUS-macos
-          path: artifact
-
-      - name: Check the app bundle on a clean runner
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/package"
-          unzip -q artifact/OlivePLUS-macos.zip -d "$RUNNER_TEMP/package"
-          bash Olive/packaging/macos/verify.sh "$RUNNER_TEMP/package/OlivePLUS.app"
-
   release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, verify-linux, verify-macos]
+    needs: [windows, verify-linux, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
