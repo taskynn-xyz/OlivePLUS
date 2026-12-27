@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -eo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+VERSION="$(sed -n 's/^#define OLIVEPLUS_VERSION "\([^"]*\)"/\1/p' "$ROOT/Olive/global/version.h")"
+if [ -z "$VERSION" ]; then
+  echo "ERROR: Could not read OLIVEPLUS_VERSION from version.h"
+  exit 1
+fi
+
 APP="${1:?usage: verify.sh path/to/OlivePLUS.app}"
 APP="$(cd "$(dirname "$APP")" && pwd)/$(basename "$APP")"
 EXE="$APP/Contents/MacOS/OlivePLUS"
@@ -114,6 +122,6 @@ VERSION_OUTPUT="$(env -i HOME="$CLEAN_HOME" TMPDIR="$CLEAN_HOME" \
   PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$EXE" --version)"
 echo "Verified bundle: $VERSION_OUTPUT"
 case "$VERSION_OUTPUT" in
-  "OlivePLUS 1.1.2"*) ;;
-  *) echo "ERROR: Unexpected version output"; exit 1 ;;
+  "OlivePLUS $VERSION"*) ;;
+  *) echo "ERROR: Unexpected version output: expected OlivePLUS $VERSION"; exit 1 ;;
 esac

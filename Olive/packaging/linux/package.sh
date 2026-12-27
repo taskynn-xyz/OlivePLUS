@@ -3,6 +3,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+VERSION="$(sed -n 's/^#define OLIVEPLUS_VERSION "\([^"]*\)"/\1/p' "$ROOT/Olive/global/version.h")"
+if [ -z "$VERSION" ]; then
+  echo "ERROR: Could not read OLIVEPLUS_VERSION from version.h"
+  exit 1
+fi
 BUILD_DIR="${OLIVE_BUILD_DIR:-$ROOT/build}"
 OUTPUT="${1:-$ROOT/OlivePLUS-linux-x64.tar.gz}"
 case "$OUTPUT" in
@@ -61,7 +66,7 @@ if grep -q 'not found' <<< "$LDD"; then
   echo "ERROR: The packaged executable has missing libraries."
   exit 1
 fi
-for prefix in libQt5Core libQt5Gui libQt5Widgets libQt5Multimedia \
+for prefix in libQt5Core libQt5Gui libQt5Widgets libQt5Multimedia libQt5Network \
               libavcodec libavformat libavutil libavfilter libswscale libswresample; do
   line="$(awk -v p="^${prefix}\\.so" '$1 ~ p {print $1 " " $3}' <<< "$LDD")"
   if [ -z "$line" ]; then
@@ -82,8 +87,8 @@ export HOME
 VERSION_OUTPUT="$("$APP_DIR/AppRun" --version)"
 echo "$VERSION_OUTPUT"
 case "$VERSION_OUTPUT" in
-  "OlivePLUS 1.1.2"*) ;;
-  *) echo "ERROR: Unexpected version output"; exit 1 ;;
+  "OlivePLUS $VERSION"*) ;;
+  *) echo "ERROR: Unexpected version output: expected OlivePLUS $VERSION"; exit 1 ;;
 esac
 
 mkdir -p "$(dirname "$OUTPUT")"

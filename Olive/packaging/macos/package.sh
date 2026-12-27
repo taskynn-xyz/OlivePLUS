@@ -3,6 +3,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+VERSION="$(sed -n 's/^#define OLIVEPLUS_VERSION "\([^"]*\)"/\1/p' "$ROOT/Olive/global/version.h")"
+if [ -z "$VERSION" ]; then
+  echo "ERROR: Could not read OLIVEPLUS_VERSION from version.h"
+  exit 1
+fi
 BUILD_DIR="${OLIVE_BUILD_DIR:-$ROOT/build}"
 OUTPUT="${1:-$ROOT/OlivePLUS-macos.zip}"
 case "$OUTPUT" in
@@ -31,7 +36,7 @@ cp "$ROOT/Olive/packaging/macos/olive.icns" "$CONTENTS/Resources/olive.icns"
 cp "$ROOT/BUILD-NOTES.txt" "$CONTENTS/Resources/BUILD-NOTES.txt" 2>/dev/null || true
 cp "$ROOT/Olive/LICENSE" "$CONTENTS/Resources/LICENSE.txt" 2>/dev/null || true
 
-cat > "$CONTENTS/Info.plist" <<'PLIST'
+cat > "$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -53,9 +58,9 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.1.2</string>
+  <string>${VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>1.1.2</string>
+  <string>${VERSION}</string>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.video</string>
   <key>NSHighResolutionCapable</key>

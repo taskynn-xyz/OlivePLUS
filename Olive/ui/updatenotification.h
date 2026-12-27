@@ -31,7 +31,9 @@ private:
                       const QString& version, bool portable, const QUrl& checksum_url);
   void verify_checksum(const QString& path, bool portable);
   void launch_installed(const QString& installer_path);
-  void launch_portable(const QString& zip_path);
+  void launch_portable(const QString& package_path);
+  void launch_linux_update(const QString& archive_path);
+  void launch_macos_update(const QString& zip_path);
   void report_check_error(const QString& message, bool user_initiated);
 
   QNetworkReply* download_reply_;

@@ -59,8 +59,47 @@ bool is_installed_build() {
   return QFileInfo::exists(QDir(QCoreApplication::applicationDirPath()).filePath("uninstall.exe"));
 }
 
+QString preferred_asset_name(bool portable) {
+#ifdef Q_OS_WIN
+  return portable ? "OlivePLUS-windows-x64.zip" : "OlivePLUS-windows-x64-setup.exe";
+#elif defined(Q_OS_MACOS) || defined(Q_OS_MAC)
+  Q_UNUSED(portable);
+  return "OlivePLUS-macos.zip";
+#elif defined(Q_OS_LINUX)
+  Q_UNUSED(portable);
+  return "OlivePLUS-linux-x64.tar.gz";
+#else
+  Q_UNUSED(portable);
+  return QString();
+#endif
+}
+
+bool asset_matches_platform(const QString& lower, bool portable) {
+#ifdef Q_OS_WIN
+  if (portable) {
+    return lower.endsWith(".zip") && lower.contains("windows");
+  }
+  return (lower.endsWith("-setup.exe") || lower.endsWith("setup.exe"))
+      && (lower.contains("windows") || lower.contains("oliveplus"));
+#elif defined(Q_OS_MACOS) || defined(Q_OS_MAC)
+  Q_UNUSED(portable);
+  return lower.endsWith(".zip")
+      && (lower.contains("macos") || lower.contains("osx") || lower.contains("mac"));
+#elif defined(Q_OS_LINUX)
+  Q_UNUSED(portable);
+  return (lower.endsWith(".tar.gz") || lower.endsWith(".tgz")) && lower.contains("linux");
+#else
+  Q_UNUSED(lower);
+  Q_UNUSED(portable);
+  return false;
+#endif
+}
+
 QString find_release_asset(const QJsonArray& assets, bool portable, QString* name_out) {
-  const QString preferred = portable ? "OlivePLUS-windows-x64.zip" : "OlivePLUS-windows-x64-setup.exe";
+  const QString preferred = preferred_asset_name(portable);
+  if (preferred.isEmpty()) {
+    return QString();
+  }
 
   for (int pass = 0; pass < 2; pass++) {
     for (int i = 0; i < assets.size(); i++) {
@@ -71,14 +110,9 @@ QString find_release_asset(const QJsonArray& assets, bool portable, QString* nam
         continue;
       }
       const QString lower = name.toLower();
-      bool match = false;
-      if (pass == 0) {
-        match = lower == preferred.toLower();
-      } else if (portable) {
-        match = lower.endsWith(".zip") && lower.contains("windows");
-      } else {
-        match = lower.endsWith("-setup.exe") || lower.endsWith("setup.exe");
-      }
+      const bool match = (pass == 0)
+          ? (lower == preferred.toLower())
+          : asset_matches_platform(lower, portable);
       if (match) {
         if (name_out != nullptr) {
           *name_out = QFileInfo(name).fileName();
@@ -177,6 +211,33 @@ QUrl update_api_url() {
     }
   }
   return QUrl(QString("https://api.github.com/repos/%1/releases/latest").arg(OLIVEPLUS_GITHUB_REPO));
+}
+
+QString linux_bundle_root() {
+#ifdef Q_OS_LINUX
+  const QString env_appdir = QString::fromLocal8Bit(qgetenv("APPDIR"));
+  if (!env_appdir.isEmpty()) {
+    QDir env_dir(env_appdir);
+    if (env_dir.exists("AppRun") || env_dir.exists("usr/bin/olive-editor")) {
+      return QDir::cleanPath(env_dir.absolutePath());
+    }
+  }
+  QDir app_dir(QCoreApplication::applicationDirPath());
+  if (app_dir.exists("../../AppRun") || app_dir.exists("../../usr/bin/olive-editor")) {
+    return QDir::cleanPath(app_dir.absoluteFilePath("../.."));
+  }
+#endif
+  return QString();
+}
+
+QString macos_bundle_path() {
+#if defined(Q_OS_MACOS) || defined(Q_OS_MAC)
+  QDir app_dir(QCoreApplication::applicationDirPath());
+  if (app_dir.dirName() == "MacOS" && QFileInfo::exists(app_dir.filePath("../Info.plist"))) {
+    return QDir::cleanPath(app_dir.filePath("../.."));
+  }
+#endif
+  return QString();
 }
 
 } // namespace
@@ -341,7 +402,13 @@ void UpdateNotification::begin_download(const QUrl& url, const QString& file_nam
                                         const QUrl& checksum_url) {
   QString safe_name = QFileInfo(file_name).fileName();
   if (safe_name.isEmpty()) {
+#ifdef Q_OS_WIN
     safe_name = portable ? "OlivePLUS-update.zip" : "OlivePLUS-update-setup.exe";
+#elif defined(Q_OS_MACOS) || defined(Q_OS_MAC)
+    safe_name = "OlivePLUS-update.zip";
+#else
+    safe_name = "OlivePLUS-update.tar.gz";
+#endif
   }
 
   download_path_ = QDir(QDir::tempPath()).filePath(QString("OlivePLUS-update-%1-%2").arg(version, safe_name));
@@ -551,6 +618,10 @@ void UpdateNotification::verify_checksum(const QString& path, bool portable) {
 }
 
 void UpdateNotification::launch_installed(const QString& installer_path) {
+#ifndef Q_OS_WIN
+  launch_portable(installer_path);
+  return;
+#else
   if (olive::MainWindow != nullptr && !olive::MainWindow->close()) {
     return;
   }
@@ -562,17 +633,15 @@ void UpdateNotification::launch_installed(const QString& installer_path) {
     return;
   }
   QApplication::quit();
+#endif
 }
 
 void UpdateNotification::launch_portable(const QString& zip_path) {
-  if (olive::MainWindow != nullptr && !olive::MainWindow->close()) {
-    return;
-  }
-
 #ifdef Q_OS_WIN
   const QString app_dir = QCoreApplication::applicationDirPath();
   const QString exe_path = QCoreApplication::applicationFilePath();
-  const QString script_path = QDir(QDir::tempPath()).filePath("OlivePLUS-updater.ps1");
+  const QString script_path = QDir(QDir::tempPath()).filePath(
+        QString("OlivePLUS-updater-%1.ps1").arg(QCoreApplication::applicationPid()));
 
   QFile script(script_path);
   if (!script.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
@@ -609,6 +678,11 @@ void UpdateNotification::launch_portable(const QString& zip_path) {
   script.write(script_body.toUtf8());
   script.close();
 
+  if (olive::MainWindow != nullptr && !olive::MainWindow->close()) {
+    QFile::remove(script_path);
+    return;
+  }
+
   QStringList arguments;
   arguments << "-NoProfile" << "-ExecutionPolicy" << "Bypass" << "-WindowStyle" << "Hidden"
             << "-File" << script_path
@@ -617,14 +691,239 @@ void UpdateNotification::launch_portable(const QString& zip_path) {
             << "-AppDir" << app_dir
             << "-ExePath" << exe_path;
   if (!QProcess::startDetached("powershell.exe", arguments)) {
+    QFile::remove(script_path);
     QMessageBox::warning(olive::MainWindow, tr("Update Failed"),
                          tr("Could not start the portable updater. The update file is:\n%1")
                          .arg(QDir::toNativeSeparators(zip_path)));
     return;
   }
   QApplication::quit();
+#elif defined(Q_OS_MACOS) || defined(Q_OS_MAC)
+  launch_macos_update(zip_path);
+#elif defined(Q_OS_LINUX)
+  launch_linux_update(zip_path);
 #else
   Q_UNUSED(zip_path);
   QDesktopServices::openUrl(QUrl(QString("https://github.com/%1/releases/latest").arg(OLIVEPLUS_GITHUB_REPO)));
+#endif
+}
+
+void UpdateNotification::launch_linux_update(const QString& archive_path) {
+#ifdef Q_OS_LINUX
+  const QString app_dir = linux_bundle_root();
+  if (app_dir.isEmpty()) {
+    QMessageBox::information(olive::MainWindow, tr("Update Downloaded"),
+                             tr("The update was downloaded to:\n%1\n\nThis build is not running from a portable OlivePLUS folder, so it cannot update itself. Download the new package from the release page.")
+                             .arg(QDir::toNativeSeparators(archive_path)));
+    QDesktopServices::openUrl(QUrl(QString("https://github.com/%1/releases/latest").arg(OLIVEPLUS_GITHUB_REPO)));
+    return;
+  }
+
+  const QString exe_path = QCoreApplication::applicationFilePath();
+  const QString script_path = QDir(QDir::tempPath()).filePath(
+        QString("OlivePLUS-updater-%1.sh").arg(QCoreApplication::applicationPid()));
+  QFile script(script_path);
+  if (!script.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+    QMessageBox::warning(olive::MainWindow, tr("Update Failed"),
+                         tr("Could not create the update script. The update file is:\n%1")
+                         .arg(QDir::toNativeSeparators(archive_path)));
+    return;
+  }
+
+  const QString script_body = QString::fromUtf8(R"LINUXUPDATER(#!/bin/sh
+pid="$1"
+archive="$2"
+appdir="$3"
+exe="$4"
+log="${TMPDIR:-/tmp}/OlivePLUS-update-error.log"
+notify_error() {
+  printf '%s\n' "$1" >> "$log" 2>/dev/null || true
+  if command -v zenity >/dev/null 2>&1; then
+    zenity --error --title="OlivePLUS Update" --text="$1" >/dev/null 2>&1 || true
+  elif command -v kdialog >/dev/null 2>&1; then
+    kdialog --title "OlivePLUS Update" --error "$1" >/dev/null 2>&1 || true
+  elif command -v xmessage >/dev/null 2>&1; then
+    xmessage -center "OlivePLUS Update: $1" >/dev/null 2>&1 || true
+  fi
+}
+relaunch_old() {
+  if [ -x "$appdir/AppRun" ]; then
+    ( cd "$appdir" && nohup ./AppRun >/dev/null 2>&1 & )
+  elif [ -x "$exe" ]; then
+    ( cd "$(dirname "$exe")" && nohup "$exe" >/dev/null 2>&1 & )
+  fi
+}
+while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/oliveplus-update.XXXXXX")" || { notify_error "Could not create a temporary folder."; relaunch_old; exit 1; }
+cleanup() { rm -rf "$tmp"; }
+trap cleanup EXIT
+if ! tar -xzf "$archive" -C "$tmp" >/dev/null 2>&1; then
+  notify_error "The update archive could not be extracted."
+  rm -f "$archive"
+  relaunch_old
+  exit 1
+fi
+src="$tmp/OlivePLUS-linux-x64"
+if [ ! -x "$src/AppRun" ] && [ ! -x "$src/usr/bin/olive-editor" ]; then
+  src=""
+  for candidate in "$tmp"/*; do
+    if [ -d "$candidate" ] && { [ -x "$candidate/AppRun" ] || [ -x "$candidate/usr/bin/olive-editor" ]; }; then
+      src="$candidate"
+      break
+    fi
+  done
+fi
+if [ -z "$src" ] || [ ! -d "$src" ]; then
+  notify_error "The update archive does not contain a valid OlivePLUS package."
+  rm -f "$archive"
+  relaunch_old
+  exit 1
+fi
+parent="$(dirname "$appdir")"
+if [ ! -w "$parent" ]; then
+  notify_error "No write permission for $parent. Install the update manually."
+  rm -f "$archive"
+  relaunch_old
+  exit 1
+fi
+backup="${appdir}.oliveplus-backup-$$"
+if mv "$appdir" "$backup" && cp -a "$src" "$appdir"; then
+  rm -rf "$backup"
+  rm -f "$archive"
+  if [ -x "$appdir/AppRun" ]; then
+    ( cd "$appdir" && nohup ./AppRun >/dev/null 2>&1 & )
+  else
+    ( cd "$(dirname "$exe")" && nohup "$exe" >/dev/null 2>&1 & )
+  fi
+else
+  if [ -d "$backup" ]; then
+    rm -rf "$appdir"
+    mv "$backup" "$appdir"
+  fi
+  notify_error "The update could not be installed. The previous version was restored."
+  relaunch_old
+fi
+rm -f "$0" 2>/dev/null || true
+)LINUXUPDATER");
+  script.write(script_body.toUtf8());
+  script.close();
+  QFile::setPermissions(script_path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+  if (olive::MainWindow != nullptr && !olive::MainWindow->close()) {
+    QFile::remove(script_path);
+    return;
+  }
+
+  QStringList arguments;
+  arguments << script_path << QString::number(QCoreApplication::applicationPid())
+            << archive_path << app_dir << exe_path;
+  if (!QProcess::startDetached("/bin/sh", arguments)) {
+    QFile::remove(script_path);
+    QMessageBox::warning(olive::MainWindow, tr("Update Failed"),
+                         tr("Could not start the update script. The update file is:\n%1")
+                         .arg(QDir::toNativeSeparators(archive_path)));
+    return;
+  }
+  QApplication::quit();
+#else
+  Q_UNUSED(archive_path);
+#endif
+}
+
+void UpdateNotification::launch_macos_update(const QString& zip_path) {
+#if defined(Q_OS_MACOS) || defined(Q_OS_MAC)
+  const QString bundle_path = macos_bundle_path();
+  if (bundle_path.isEmpty()) {
+    QMessageBox::information(olive::MainWindow, tr("Update Downloaded"),
+                             tr("The update was downloaded to:\n%1\n\nThis build is not running from an OlivePLUS app bundle, so it cannot update itself. Download the new package from the release page.")
+                             .arg(QDir::toNativeSeparators(zip_path)));
+    QDesktopServices::openUrl(QUrl(QString("https://github.com/%1/releases/latest").arg(OLIVEPLUS_GITHUB_REPO)));
+    return;
+  }
+
+  const QString exe_path = QCoreApplication::applicationFilePath();
+  const QString script_path = QDir(QDir::tempPath()).filePath(
+        QString("OlivePLUS-updater-%1.sh").arg(QCoreApplication::applicationPid()));
+  QFile script(script_path);
+  if (!script.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+    QMessageBox::warning(olive::MainWindow, tr("Update Failed"),
+                         tr("Could not create the update script. The update file is:\n%1")
+                         .arg(QDir::toNativeSeparators(zip_path)));
+    return;
+  }
+
+  const QString script_body = QString::fromUtf8(R"MACUPDATER(#!/bin/sh
+pid="$1"
+archive="$2"
+bundle="$3"
+exe="$4"
+notify_error() {
+  message="$1"
+  osascript -e 'display alert "OlivePLUS Update" message "'"$message"'" as critical' >/dev/null 2>&1 || true
+}
+open_app() {
+  if [ -d "$bundle" ]; then open "$bundle" >/dev/null 2>&1 & fi
+}
+while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/oliveplus-update.XXXXXX")" || { notify_error "Could not create a temporary folder."; open_app; exit 1; }
+cleanup() { rm -rf "$tmp"; }
+trap cleanup EXIT
+if command -v ditto >/dev/null 2>&1; then
+  ditto -x -k "$archive" "$tmp" >/dev/null 2>&1 || true
+else
+  unzip -q "$archive" -d "$tmp" >/dev/null 2>&1 || true
+fi
+src="$tmp/OlivePLUS.app"
+if [ ! -d "$src" ] || [ ! -x "$src/Contents/MacOS/OlivePLUS" ]; then
+  notify_error "The update archive does not contain a valid OlivePLUS app."
+  rm -f "$archive"
+  open_app
+  exit 1
+fi
+parent="$(dirname "$bundle")"
+if [ ! -w "$parent" ]; then
+  notify_error "No write permission for $parent. Move OlivePLUS to Applications or install the update manually."
+  rm -f "$archive"
+  open_app
+  exit 1
+fi
+backup="${bundle}.oliveplus-backup-$$"
+if mv "$bundle" "$backup" && ditto "$src" "$bundle"; then
+  rm -rf "$backup"
+  xattr -dr com.apple.quarantine "$bundle" >/dev/null 2>&1 || true
+  rm -f "$archive"
+  open_app
+else
+  if [ -d "$backup" ]; then
+    rm -rf "$bundle"
+    mv "$backup" "$bundle"
+  fi
+  notify_error "The update could not be installed. The previous version was restored."
+  open_app
+fi
+rm -f "$0" 2>/dev/null || true
+)MACUPDATER");
+  script.write(script_body.toUtf8());
+  script.close();
+  QFile::setPermissions(script_path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+  if (olive::MainWindow != nullptr && !olive::MainWindow->close()) {
+    QFile::remove(script_path);
+    return;
+  }
+
+  QStringList arguments;
+  arguments << script_path << QString::number(QCoreApplication::applicationPid())
+            << zip_path << bundle_path << exe_path;
+  if (!QProcess::startDetached("/bin/sh", arguments)) {
+    QFile::remove(script_path);
+    QMessageBox::warning(olive::MainWindow, tr("Update Failed"),
+                         tr("Could not start the update script. The update file is:\n%1")
+                         .arg(QDir::toNativeSeparators(zip_path)));
+    return;
+  }
+  QApplication::quit();
+#else
+  Q_UNUSED(zip_path);
 #endif
 }
