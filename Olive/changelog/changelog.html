@@ -12,13 +12,50 @@ code { font-family: Consolas, monospace; }
 </head>
 <body>
 
-<h1>OlivePLUS 1.1.2</h1>
+<h1>OlivePLUS 1.2.0</h1>
 <p style="color:#666; margin-top:0;">December 2026 - Changes compared to vanilla Olive 0.1.2</p>
 
 <p>OlivePLUS is a fork of <b>Olive 0.1.2</b>, the last release of the original Olive non-linear
-video editor. Everything listed below is new or changed in OlivePLUS 1.1.2 (followed by the 1.1.1,
-1.1, 1.0.2 and 1.0.1 sections); the upstream 0.1.2 feature set (timeline, project/media handling,
+video editor. Everything listed below is new or changed in OlivePLUS 1.2.0 (followed by the 1.1.2,
+1.1.1, 1.1, 1.0.2 and 1.0.1 sections); the upstream 0.1.2 feature set (timeline, project/media handling,
 transitions, the original effects, export to FFmpeg formats) is still there underneath.</p>
+
+<!-- whats-new-start -->
+<h2>New in 1.2.0 (December 2026)</h2>
+<ul>
+  <li><b>New easing presets and controls</b> - the Graph Editor now has an <b>Easing</b> picker in its
+      toolbar with Ease In/Out, Sharp In/Out, Ease In, Ease Out, <b>Elastic</b>, <b>Bounce</b>,
+      <b>Random</b> and <b>Step</b>. The same presets are in the curve context menu; curves draw the
+      new easing shapes and keyframes save and load them correctly.</li>
+  <li><b>Extruded Text generator rebuilt</b> - Extruded Text now uses the normal <b>Text</b> generator
+      properties (including the font, size and style) instead of Rich Text, and builds real 3D
+      geometry: a front face, a back face and shaded side walls at the chosen depth and angle,
+      instead of stacked offset copies.</li>
+  <li><b>Lightning effect</b> - a new procedural lightning generator with animated bolts, glow and
+      colour controls.</li>
+  <li><b>Keyframe workflow</b> - copy, cut and paste keyframes between curves, and Ctrl-drag
+      keyframes to stretch their timing.</li>
+  <li><b>Whole-interface UI scaling</b> - Preferences &gt; Appearance &gt; UI Scale (75% to 150%)
+      now scales the entire interface - buttons, layouts, icons and panels - not only the text.</li>
+  <li><b>Wider frame rate range</b> - sequence frame rate can be set from 0.001 to 1000 FPS, and
+      value sliders show three decimal places when needed.</li>
+  <li><b>OFX plug-in windows and presets</b> - OFX PushButton parameters (Load Preset, Save Preset,
+      Edit Effect, Particle Illusion and others) now appear as buttons in Effect Controls. Every
+      OFX effect also has a <b>Plug-in Window</b> button. The host passes the main window handle,
+      brackets editor sessions with Begin/EndInstanceEdit and sends InstanceChanged actions, and
+      parameter changes made in a plug-in window update Olive's controls.</li>
+  <li><b>Welcome dialog</b> - the startup welcome dialog has a <b>What's New?</b> button that opens
+      this list.</li>
+</ul>
+
+<h2>Fixes in 1.2.0 (December 2026)</h2>
+<ul>
+  <li><b>Preferences layout</b> - settings have consistent padding and spacing, long pages scroll,
+      the Behavior list stays in one column, and every page has blank space at the end.</li>
+  <li>Extruded text no longer looks like a long shadow or a stack of flat copies.</li>
+  <li>The startup splash logo is smaller and no longer crowds the welcome text.</li>
+</ul>
+<!-- whats-new-end -->
 
 <h2>New in 1.1.2 (December 2026)</h2>
 <ul>

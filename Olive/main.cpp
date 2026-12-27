@@ -23,6 +23,7 @@
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
+#include <QtGlobal>
 
 #include "global/debug.h"
 #include "global/config.h"
@@ -143,6 +144,28 @@ int main(int argc, char *argv[]) {
   // this is a no-op.
   olive::gpu::ApplyPreference(olive::CurrentConfig.gpu_device, exe_path);
 
+  // Scale the whole interface (controls, icons, panels and point-sized fonts) with Qt's high-DPI
+  // scaling. Setting QT_SCALE_FACTOR before QApplication exists applies the configured UI scale
+  // to every painted and laid-out device-independent pixel, including fixed-size CSS rules.
+  QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+  QCoreApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
+#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
+  QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
+      Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
+#endif
+  double existing_scale = 1.0;
+  {
+    bool ok = false;
+    const double env_scale = qgetenv("QT_SCALE_FACTOR").toDouble(&ok);
+    if (ok && env_scale > 0.0) {
+      existing_scale = env_scale;
+    }
+  }
+  const double ui_scale = qBound(75, olive::CurrentConfig.ui_scale_percent, 150) / 100.0;
+  if (!qFuzzyCompare(existing_scale, 1.0) || !qFuzzyCompare(ui_scale, 1.0)) {
+    qputenv("QT_SCALE_FACTOR", QByteArray::number(existing_scale * ui_scale, 'f', 6));
+  }
+
   QSurfaceFormat format;
   format.setDepthBufferSize(24);
   switch (olive::CurrentConfig.gpu_acceleration) {
@@ -178,9 +201,6 @@ int main(int argc, char *argv[]) {
 #endif
 
   MainWindow w(nullptr);
-
-  // multiply track height constants by the current DPI scale
-  olive::timeline::MultiplyTrackSizesByDPI();
 
   // connect main window's first paint to global's init finished function
   QObject::connect(&w, SIGNAL(finished_first_paint()), olive::Global.get(), SLOT(finished_initialize()), Qt::QueuedConnection);

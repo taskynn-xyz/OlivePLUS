@@ -20,8 +20,12 @@ public:
    * @param parent
    *
    * QWidget parent object. Usually this will be MainWindow.
+   *
+   * @param whats_new_only
+   *
+   * TRUE shows only the current update's What's New section (used by the welcome dialog).
    */
-  explicit ChangelogDialog(QWidget *parent = nullptr);
+  explicit ChangelogDialog(QWidget *parent = nullptr, bool whats_new_only = false);
 };
 
 #endif // CHANGELOGDIALOG_H

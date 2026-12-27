@@ -1,6 +1,8 @@
 #ifndef TITLETEFFECT_H
 #define TITLETEFFECT_H
 
+#include <QPainterPath>
+
 #include "richtexteffect.h"
 #include "effects/variablefont.h"
 
@@ -22,6 +24,8 @@ public:
 
 protected:
   void PrepareDocument(QTextDocument& doc, double timecode) override;
+  virtual void RenderTitlePath(const QPainterPath& path, double timecode, const QPoint& offset);
+  QColor TitleColor(double timecode);
 
 private:
   FontField* font_field;

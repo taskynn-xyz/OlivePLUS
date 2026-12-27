@@ -126,6 +126,12 @@ void RichTextEffect::PrepareDocument(QTextDocument&, double)
 {
 }
 
+void RichTextEffect::RenderDocument(QTextDocument& doc, double timecode, const QPoint& offset) {
+  TextViewStyle style;
+  BuildStyle(timecode, style);
+  olive::text::RenderStyled(img, doc, offset, img.rect(), style);
+}
+
 QPoint RichTextEffect::CalculateRenderOffset(double timecode, int doc_width, int doc_height) {
   int height = img.height();
   const double padding_value = padding_field->GetDoubleAt(timecode);
@@ -222,13 +228,8 @@ void RichTextEffect::redraw(double timecode)
 
   img.fill(Qt::transparent);
 
-  // Fill / outline / shadow styling. The text itself is converted to glyph outlines by the renderer,
-  // so the fill can be a gradient, the outline is a real stroke around the letters and the shadow is
-  // the same silhouette offset and blurred.
-  TextViewStyle style;
-  BuildStyle(timecode, style);
-
-  olive::text::RenderStyled(img, td, offset, img.rect(), style);
+  // Subclasses may add a different rendering treatment while sharing text layout and style controls.
+  RenderDocument(td, timecode, offset);
 }
 
 bool RichTextEffect::AlwaysUpdate()

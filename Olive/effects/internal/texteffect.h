@@ -26,6 +26,7 @@
 
 #include <QFont>
 #include <QImage>
+#include <QPainterPath>
 
 class VariableAxesField;
 
@@ -34,10 +35,15 @@ class TextEffect : public Effect {
 public:
   TextEffect(Clip* c, const EffectMeta *em);
   void redraw(double timecode);
+protected:
+  void BuildTextPath(double timecode, QPainterPath& out_path);
+  void DrawTextShadow(double timecode, const QPainterPath& path);
+  void DrawTextFace(double timecode, const QPainterPath& path);
+  virtual void RenderText(double timecode, const QPainterPath& path);
 private slots:
   void outline_enable(bool);
   void shadow_enable(bool);
-private:
+protected:
   QFont font;
 
   StringField* text_val;

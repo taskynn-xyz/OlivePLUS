@@ -1,5 +1,8 @@
 #include "effectui.h"
 
+#include <QApplication>
+#include <QDir>
+#include <QHBoxLayout>
 #include <QPoint>
 #include <QPushButton>
 #include <QMessageBox>
@@ -13,6 +16,8 @@
 #include "ui/icons.h"
 #include "ui/mainwindow.h"
 #include "panels/panels.h"
+#include "global/config.h"
+#include "global/path.h"
 #include "dialogs/effectpresetdialog.h"
 #include "effects/effectpresets.h"
 #include "undo/undo.h"
@@ -109,6 +114,51 @@ EffectUI::EffectUI(Effect* e) :
   QVBoxLayout* outer_layout = new QVBoxLayout(ui);
   outer_layout->setContentsMargins(4, 2, 4, 4);
   outer_layout->setSpacing(2);
+
+  if (e->meta != nullptr && e->meta->internal == EFFECT_INTERNAL_OFX
+      && !olive::CurrentConfig.hide_ofx_warning) {
+    QWidget* ofx_warning_container = new QWidget(ui);
+    ofx_warning_container->setObjectName(QStringLiteral("ofxWarningContainer"));
+    QHBoxLayout* warning_layout = new QHBoxLayout(ofx_warning_container);
+    warning_layout->setContentsMargins(0, 0, 0, 0);
+    warning_layout->setSpacing(4);
+
+    QLabel* ofx_warning = new QLabel(tr("Warning: OFX plug-ins can slow down performance in this project."), ofx_warning_container);
+    ofx_warning->setObjectName(QStringLiteral("ofxWarningLabel"));
+    ofx_warning->setWordWrap(true);
+    ofx_warning->setTextFormat(Qt::PlainText);
+    ofx_warning->setToolTip(tr("OFX plug-ins process each frame through the plug-in. Heavy OFX effects can reduce playback and render speed."));
+    warning_layout->addWidget(ofx_warning, 1);
+
+    QPushButton* dismiss_warning = new QPushButton(tr("Don't show again"), ofx_warning_container);
+    dismiss_warning->setObjectName(QStringLiteral("ofxWarningDismissButton"));
+    dismiss_warning->setToolTip(tr("Hide this warning in future sessions."));
+    dismiss_warning->setFocusPolicy(Qt::NoFocus);
+    warning_layout->addWidget(dismiss_warning);
+
+    connect(dismiss_warning, &QPushButton::clicked, ofx_warning_container, [ofx_warning_container]() {
+      olive::CurrentConfig.hide_ofx_warning = true;
+
+      const QString config_path = get_config_path();
+      if (!config_path.isEmpty()) {
+        QDir config_dir(config_path);
+        if (config_dir.mkpath(".")) {
+          olive::CurrentConfig.save(config_dir.filePath("config.xml"));
+        }
+      }
+
+      // Hide warnings on every OFX effect currently shown, not only this one.
+      const QList<QWidget*> widgets = QApplication::allWidgets();
+      for (int i = 0; i < widgets.size(); i++) {
+        if (widgets.at(i)->objectName() == QStringLiteral("ofxWarningContainer")) {
+          widgets.at(i)->hide();
+        }
+      }
+      ofx_warning_container->hide();
+    });
+
+    outer_layout->addWidget(ofx_warning_container);
+  }
 
   connect(title_bar,
           SIGNAL(customContextMenuRequested(const QPoint&)),

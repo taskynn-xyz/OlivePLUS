@@ -123,6 +123,12 @@ void load_internal_effects() {
   em.internal = EFFECT_INTERNAL_TITLE;
   effects.append(em);
 
+  em.name = "Extruded Text";
+  em.category = "Render";
+  em.tooltip = "3D extruded text generator with front and back faces, shaded side walls, depth, angle and colour; uses the Text generator font and text properties";
+  em.internal = EFFECT_INTERNAL_EXTRUDED_TEXT;
+  effects.append(em);
+
   em.name = "Timecode";
   em.internal = EFFECT_INTERNAL_TIMECODE;
   effects.append(em);

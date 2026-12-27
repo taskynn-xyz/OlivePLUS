@@ -52,6 +52,7 @@
 #include "ui/sourceiconview.h"
 #include "ui/timelineheader.h"
 #include "ui/icons.h"
+#include "effects/internal/ofxhost.h"
 #include "ui/cursors.h"
 #include "ui/styling.h"
 #include "ui/focusfilter.h"
@@ -272,6 +273,10 @@ MainWindow::MainWindow(QWidget *parent) :
   Restyle();
 
   olive::icon::Initialize();
+
+  // OFX plug-ins (Particle Illusion, Sapphire, Universe, etc.) parent their editor and preset
+  // windows to the main application window through kOfxPropHostOSHandle.
+  ofx_set_host_os_handle(reinterpret_cast<void*>(winId()));
 
   alloc_panels(this);
 

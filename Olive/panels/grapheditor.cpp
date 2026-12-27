@@ -23,7 +23,9 @@
 #include <QVBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QComboBox>
 #include <QVariant>
+#include <QSignalBlocker>
 
 #include "ui/keyframenavigator.h"
 #include "ui/fluidmotion.h"
@@ -56,7 +58,21 @@ GraphEditor::GraphEditor(QWidget* parent) :
   linear_button(nullptr),
   bezier_button(nullptr),
   hold_button(nullptr),
-  ease_button(nullptr),
+  easing_label(nullptr),
+  easing_combobox(nullptr),
+  easing_settings_widget_(nullptr),
+  easing_strength_widget_(nullptr),
+  easing_count_widget_(nullptr),
+  easing_seed_widget_(nullptr),
+  easing_steps_widget_(nullptr),
+  easing_amplitude_widget_(nullptr),
+  easing_decay_widget_(nullptr),
+  easing_strength_slider_(nullptr),
+  easing_count_slider_(nullptr),
+  easing_seed_slider_(nullptr),
+  easing_steps_slider_(nullptr),
+  easing_amplitude_slider_(nullptr),
+  easing_decay_slider_(nullptr),
   fit_all_button(nullptr),
   fit_selection_button(nullptr),
   reset_view_button(nullptr)
@@ -120,13 +136,75 @@ GraphEditor::GraphEditor(QWidget* parent) :
   hold_button = new QPushButton(center_tool_widget);
   hold_button->setProperty("type", EFFECT_KEYFRAME_HOLD);
   hold_button->setCheckable(true);
-  ease_button = new QPushButton(center_tool_widget);
-  ease_button->setCheckable(false);
+
+  easing_label = new QLabel(center_tool_widget);
+  easing_combobox = new QComboBox(center_tool_widget);
+  easing_combobox->setSizeAdjustPolicy(QComboBox::AdjustToContents);
 
   center_tool_layout->addWidget(linear_button);
   center_tool_layout->addWidget(bezier_button);
   center_tool_layout->addWidget(hold_button);
-  center_tool_layout->addWidget(ease_button);
+  center_tool_layout->addWidget(easing_label);
+  center_tool_layout->addWidget(easing_combobox);
+
+  easing_settings_widget_ = new QWidget(tool_widget);
+  easing_settings_widget_->setObjectName(QStringLiteral("graphEasingSettings"));
+  QHBoxLayout* easing_settings_layout = new QHBoxLayout(easing_settings_widget_);
+  easing_settings_layout->setContentsMargins(4, 0, 4, 0);
+  easing_settings_layout->setSpacing(8);
+
+  auto create_easing_control = [this, easing_settings_layout](const QString& title,
+                                                                        const QString& name,
+                                                                        double minimum,
+                                                                        double maximum,
+                                                                        double default_value,
+                                                                        int decimals) {
+    QWidget* container = new QWidget(easing_settings_widget_);
+    QHBoxLayout* control_layout = new QHBoxLayout(container);
+    control_layout->setContentsMargins(0, 0, 0, 0);
+    control_layout->setSpacing(3);
+    QLabel* label = new QLabel(title, container);
+    label->setObjectName(name + QStringLiteral("Label"));
+    LabelSlider* slider = new LabelSlider(container);
+    slider->setObjectName(name);
+    slider->SetMinimum(minimum);
+    slider->SetMaximum(maximum);
+    slider->SetDefault(default_value);
+    slider->SetValue(default_value);
+    slider->SetDecimalPlaces(decimals);
+    slider->setToolTip(title);
+    control_layout->addWidget(label);
+    control_layout->addWidget(slider);
+    easing_settings_layout->addWidget(container);
+    container->setVisible(false);
+    return qMakePair(container, slider);
+  };
+
+  const QPair<QWidget*, LabelSlider*> strength_control = create_easing_control(
+        tr("Strength"), QStringLiteral("graphEasingStrength"), 0.0, 2.0, 0.35, 2);
+  easing_strength_widget_ = strength_control.first;
+  easing_strength_slider_ = strength_control.second;
+  const QPair<QWidget*, LabelSlider*> count_control = create_easing_control(
+        tr("Count"), QStringLiteral("graphEasingCount"), 1.0, 32.0, 4.0, 0);
+  easing_count_widget_ = count_control.first;
+  easing_count_slider_ = count_control.second;
+  const QPair<QWidget*, LabelSlider*> seed_control = create_easing_control(
+        tr("Seed"), QStringLiteral("graphEasingSeed"), 0.0, 9999.0, 0.0, 0);
+  easing_seed_widget_ = seed_control.first;
+  easing_seed_slider_ = seed_control.second;
+  const QPair<QWidget*, LabelSlider*> steps_control = create_easing_control(
+        tr("Steps"), QStringLiteral("graphEasingSteps"), 2.0, 64.0, 8.0, 0);
+  easing_steps_widget_ = steps_control.first;
+  easing_steps_slider_ = steps_control.second;
+  const QPair<QWidget*, LabelSlider*> amplitude_control = create_easing_control(
+        tr("Amplitude"), QStringLiteral("graphEasingAmplitude"), 0.0, 2.0, 1.0, 2);
+  easing_amplitude_widget_ = amplitude_control.first;
+  easing_amplitude_slider_ = amplitude_control.second;
+  const QPair<QWidget*, LabelSlider*> decay_control = create_easing_control(
+        tr("Decay"), QStringLiteral("graphEasingDecay"), 0.0, 1.0, 0.75, 2);
+  easing_decay_widget_ = decay_control.first;
+  easing_decay_slider_ = decay_control.second;
+  easing_settings_widget_->setVisible(false);
 
   QWidget* right_tool_widget = new QWidget(tool_widget);
   QHBoxLayout* right_tool_layout = new QHBoxLayout(right_tool_widget);
@@ -149,6 +227,7 @@ GraphEditor::GraphEditor(QWidget* parent) :
   tools->addStretch(1);
   tools->addWidget(right_tool_widget);
   layout->addWidget(tool_widget);
+  layout->addWidget(easing_settings_widget_);
 
   // Timeline header + graph
   QWidget* central_widget = new QWidget(main_widget);
@@ -198,7 +277,15 @@ GraphEditor::GraphEditor(QWidget* parent) :
   connect(linear_button, SIGNAL(clicked(bool)), this, SLOT(set_keyframe_type()));
   connect(bezier_button, SIGNAL(clicked(bool)), this, SLOT(set_keyframe_type()));
   connect(hold_button, SIGNAL(clicked(bool)), this, SLOT(set_keyframe_type()));
-  connect(ease_button, SIGNAL(clicked(bool)), this, SLOT(apply_easing()));
+  connect(easing_combobox, SIGNAL(activated(int)), this, SLOT(apply_easing()));
+  connect(easing_strength_slider_, SIGNAL(valueChanged(double)), this, SLOT(set_easing_parameter(double)));
+  connect(easing_count_slider_, SIGNAL(valueChanged(double)), this, SLOT(set_easing_parameter(double)));
+  connect(easing_seed_slider_, SIGNAL(valueChanged(double)), this, SLOT(set_easing_parameter(double)));
+  connect(easing_steps_slider_, SIGNAL(valueChanged(double)), this, SLOT(set_easing_parameter(double)));
+  connect(easing_amplitude_slider_, SIGNAL(valueChanged(double)), this, SLOT(set_easing_parameter(double)));
+  connect(easing_decay_slider_, SIGNAL(valueChanged(double)), this, SLOT(set_easing_parameter(double)));
+  connect(view, SIGNAL(selection_changed(bool, int)), this, SLOT(update_easing_controls()));
+  connect(easing_combobox, SIGNAL(activated(int)), this, SLOT(update_easing_controls()));
   connect(fit_all_button, SIGNAL(clicked(bool)), this, SLOT(fit_all()));
   connect(fit_selection_button, SIGNAL(clicked(bool)), this, SLOT(fit_selection()));
   connect(reset_view_button, SIGNAL(clicked(bool)), this, SLOT(reset_view()));
@@ -223,8 +310,28 @@ void GraphEditor::Retranslate() {
   bezier_button->setToolTip(tr("Smooth curve with editable handles"));
   hold_button->setText(tr("Hold"));
   hold_button->setToolTip(tr("Hold the value until the next keyframe"));
-  ease_button->setText(tr("Ease In/Out"));
-  ease_button->setToolTip(tr("Ease the selected keyframes in and out"));
+  easing_label->setText(tr("Easing:"));
+  const int easing_index = easing_combobox->currentIndex();
+  easing_combobox->clear();
+  easing_combobox->addItem(tr("Ease In/Out"), int(KEYFRAME_EASING_IN_OUT));
+  easing_combobox->addItem(tr("Sharp In/Out"), int(KEYFRAME_EASING_SHARP_IN_OUT));
+  easing_combobox->addItem(tr("Ease In"), int(KEYFRAME_EASING_IN));
+  easing_combobox->addItem(tr("Ease Out"), int(KEYFRAME_EASING_OUT));
+  easing_combobox->addItem(tr("Elastic"), int(KEYFRAME_EASING_ELASTIC));
+  easing_combobox->addItem(tr("Bounce"), int(KEYFRAME_EASING_BOUNCE));
+  easing_combobox->addItem(tr("Random"), int(KEYFRAME_EASING_RANDOM));
+  easing_combobox->addItem(tr("Step"), int(KEYFRAME_EASING_STEP));
+  easing_combobox->setCurrentIndex(easing_index >= 0 ? easing_index : 0);
+  easing_combobox->setAccessibleName(tr("Easing"));
+  easing_combobox->setToolTip(tr("Apply an easing preset to the selected keyframes"));
+  if (easing_strength_widget_ != nullptr) {
+    easing_strength_widget_->findChild<QLabel*>(QStringLiteral("graphEasingStrengthLabel"))->setText(tr("Strength"));
+    easing_count_widget_->findChild<QLabel*>(QStringLiteral("graphEasingCountLabel"))->setText(tr("Count"));
+    easing_seed_widget_->findChild<QLabel*>(QStringLiteral("graphEasingSeedLabel"))->setText(tr("Seed"));
+    easing_steps_widget_->findChild<QLabel*>(QStringLiteral("graphEasingStepsLabel"))->setText(tr("Steps"));
+    easing_amplitude_widget_->findChild<QLabel*>(QStringLiteral("graphEasingAmplitudeLabel"))->setText(tr("Amplitude"));
+    easing_decay_widget_->findChild<QLabel*>(QStringLiteral("graphEasingDecayLabel"))->setText(tr("Decay"));
+  }
 
   fit_selection_button->setText(tr("Fit Selection"));
   fit_selection_button->setToolTip(tr("Fit selected keyframes in the view (1)"));
@@ -345,6 +452,7 @@ void GraphEditor::set_row(EffectRow *r) {
     set_key_button_enabled(false, -1);
   }
   view->set_row(row);
+  update_easing_controls();
   update_stats();
   update_panel();
 }
@@ -359,6 +467,14 @@ bool GraphEditor::view_is_under_mouse() {
 
 void GraphEditor::delete_selected_keys() {
   view->delete_selected_keys();
+}
+
+void GraphEditor::copy_selected_keys(bool cut) {
+  view->copy_selected_keys(cut);
+}
+
+void GraphEditor::paste_keyframes() {
+  view->paste_keyframes();
 }
 
 void GraphEditor::select_all() {
@@ -380,7 +496,8 @@ void GraphEditor::set_key_button_enabled(bool e, int type) {
   bezier_button->setChecked(e && type == EFFECT_KEYFRAME_BEZIER);
   hold_button->setEnabled(e);
   hold_button->setChecked(e && type == EFFECT_KEYFRAME_HOLD);
-  ease_button->setEnabled(e);
+  easing_label->setEnabled(e);
+  easing_combobox->setEnabled(e);
 }
 
 void GraphEditor::set_keyframe_type() {
@@ -391,7 +508,81 @@ void GraphEditor::set_keyframe_type() {
 }
 
 void GraphEditor::apply_easing() {
-  view->apply_easing(KEYFRAME_EASING_IN_OUT);
+  view->apply_easing(easing_combobox->currentData().toInt());
+  update_easing_controls();
+}
+
+void GraphEditor::update_easing_controls() {
+  if (easing_strength_widget_ == nullptr) {
+    return;
+  }
+
+  int easing = KEYFRAME_EASING_LINEAR;
+  double strength = 0.35;
+  int count = 4;
+  int seed = 0;
+  int step_size = 8;
+  double amplitude = 1.0;
+  double decay = 0.75;
+  const bool single_key = view->selected_keyframe_count() == 1
+      && view->selected_easing_settings(easing, strength, count, seed, step_size, amplitude, decay);
+  if (single_key) {
+    const int easing_index = easing_combobox->findData(easing);
+    if (easing_index >= 0 && easing_combobox->currentIndex() != easing_index) {
+      QSignalBlocker blocker(easing_combobox);
+      easing_combobox->setCurrentIndex(easing_index);
+    }
+  }
+
+  const bool selected_easing = single_key && easing_combobox->currentIndex() >= 0
+      && easing == easing_combobox->currentData().toInt();
+  const bool elastic_or_bounce = selected_easing
+      && (easing == KEYFRAME_EASING_ELASTIC || easing == KEYFRAME_EASING_BOUNCE);
+  const bool random = selected_easing && easing == KEYFRAME_EASING_RANDOM;
+  const bool step = selected_easing && easing == KEYFRAME_EASING_STEP;
+
+  easing_amplitude_widget_->setVisible(elastic_or_bounce);
+  easing_decay_widget_->setVisible(elastic_or_bounce);
+  easing_strength_widget_->setVisible(random);
+  easing_count_widget_->setVisible(random);
+  easing_seed_widget_->setVisible(random);
+  easing_steps_widget_->setVisible(step);
+  easing_settings_widget_->setVisible(elastic_or_bounce || random || step);
+
+  QSignalBlocker strength_blocker(easing_strength_slider_);
+  QSignalBlocker count_blocker(easing_count_slider_);
+  QSignalBlocker seed_blocker(easing_seed_slider_);
+  QSignalBlocker steps_blocker(easing_steps_slider_);
+  QSignalBlocker amplitude_blocker(easing_amplitude_slider_);
+  QSignalBlocker decay_blocker(easing_decay_slider_);
+  easing_strength_slider_->SetValue(strength);
+  easing_count_slider_->SetValue(count);
+  easing_seed_slider_->SetValue(seed);
+  easing_steps_slider_->SetValue(step_size);
+  easing_amplitude_slider_->SetValue(amplitude);
+  easing_decay_slider_->SetValue(decay);
+}
+
+void GraphEditor::set_easing_parameter(double value) {
+  QObject* source = sender();
+  int parameter = -1;
+  if (source == easing_strength_slider_) {
+    parameter = 0;
+  } else if (source == easing_count_slider_) {
+    parameter = 1;
+  } else if (source == easing_seed_slider_) {
+    parameter = 2;
+  } else if (source == easing_steps_slider_) {
+    parameter = 3;
+  } else if (source == easing_amplitude_slider_) {
+    parameter = 4;
+  } else if (source == easing_decay_slider_) {
+    parameter = 5;
+  }
+  if (parameter >= 0) {
+    view->set_selected_easing_parameter(parameter, value);
+    update_easing_controls();
+  }
 }
 
 void GraphEditor::set_field_visibility(bool b) {

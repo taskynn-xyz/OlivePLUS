@@ -278,6 +278,8 @@ struct OfxClipInst : OfxBase {
 struct OfxImage : OfxBase {
   OfxPropSet props;
   OfxInstance* instance;
+  std::vector<unsigned char> byte_data;
+  std::vector<float> float_data;
 
   OfxImage() : OfxBase(OFX_KIND_IMAGE), instance(nullptr) {
     props.owner = this;
@@ -314,6 +316,9 @@ struct OfxInstance : OfxBase {
   bool created;
   bool is_generator;
   bool has_input;
+  bool temporal_access;
+  bool edit_open;
+  bool in_render;
   std::string depth;
   int width;
   int height;
@@ -348,6 +353,14 @@ struct OfxInstance : OfxBase {
   OfxParamKeyTimeFunc key_time_func;
   void* eval_user;
 
+  // called when the plug-in edits one of its own parameters from its UI
+  OfxParamChangedFunc param_changed_func;
+  void* param_changed_user;
+
+  // called to fetch source images at other times for temporal plug-ins
+  OfxFrameRequestFunc frame_request_func;
+  void* frame_request_user;
+
   OfxInstance() :
     OfxBase(OFX_KIND_INSTANCE),
     entry(nullptr),
@@ -355,6 +368,9 @@ struct OfxInstance : OfxBase {
     created(false),
     is_generator(false),
     has_input(false),
+    temporal_access(false),
+    edit_open(false),
+    in_render(false),
     width(0),
     height(0),
     project_width(0),
@@ -370,7 +386,11 @@ struct OfxInstance : OfxBase {
     eval_func(nullptr),
     key_count_func(nullptr),
     key_time_func(nullptr),
-    eval_user(nullptr)
+    eval_user(nullptr),
+    param_changed_func(nullptr),
+    param_changed_user(nullptr),
+    frame_request_func(nullptr),
+    frame_request_user(nullptr)
   {
     props.owner = this;
   }
@@ -390,6 +410,14 @@ struct OfxInstance : OfxBase {
   }
 };
 
+static void ofx_notify_param_changed(OfxParamInst* p, double time_frames,
+                                     const double* d, const int* i, const char* s) {
+  if (p == nullptr || p->instance == nullptr) return;
+  OfxInstance* inst = p->instance;
+  if (inst->in_render || !inst->created || inst->param_changed_func == nullptr) return;
+  inst->param_changed_func(inst->param_changed_user, p->index, time_frames, d, i, s);
+}
+
 static bool ofx_instance_opengl_support(const OfxInstance* inst, bool* needs_opengl) {
   if (needs_opengl != nullptr) *needs_opengl = false;
   if (inst == nullptr || inst->entry == nullptr) return false;
@@ -405,6 +433,9 @@ static bool ofx_instance_opengl_support(const OfxInstance* inst, bool* needs_ope
 }
 
 bool ofx_instance_supports_opengl(const OfxInstance* inst) {
+  // Temporal plug-ins get shifted source frames from the CPU frame callback. Use their CPU path
+  // when available so clipGetImage can deliver those frames.
+  if (inst != nullptr && inst->temporal_access && ofx_instance_supports_cpu(inst)) return false;
   return ofx_instance_opengl_support(inst, nullptr);
 }
 
@@ -840,25 +871,43 @@ static OfxStatus ofx_param_get_integral(OfxParamHandle paramHandle, OfxTime time
 static OfxStatus ofx_param_set_value(OfxParamHandle paramHandle, ...) {
   OfxParamInst* p = ofx_as_param_inst(paramHandle);
   if (p == nullptr) return kOfxStatErrBadHandle;
+  double d[4] = { 0.0, 0.0, 0.0, 0.0 };
+  int i[4] = { 0, 0, 0, 0 };
+  std::string s;
   if (p->instance != nullptr) p->instance->param_mutex.lock();
   va_list arg;
   va_start(arg, paramHandle);
   OfxStatus st = ofx_param_write_values(p, arg);
   va_end(arg);
+  for (int k = 0; k < 4; k++) {
+    d[k] = p->d[k];
+    i[k] = p->i[k];
+  }
+  s = p->s;
+  const double time_frames = (p->instance != nullptr) ? p->instance->time_frames : 0.0;
   if (p->instance != nullptr) p->instance->param_mutex.unlock();
+  if (st == kOfxStatOK) ofx_notify_param_changed(p, time_frames, d, i, s.c_str());
   return st;
 }
 
 static OfxStatus ofx_param_set_value_at_time(OfxParamHandle paramHandle, OfxTime time, ...) {
-  (void)time;
   OfxParamInst* p = ofx_as_param_inst(paramHandle);
   if (p == nullptr) return kOfxStatErrBadHandle;
+  double d[4] = { 0.0, 0.0, 0.0, 0.0 };
+  int i[4] = { 0, 0, 0, 0 };
+  std::string s;
   if (p->instance != nullptr) p->instance->param_mutex.lock();
   va_list arg;
   va_start(arg, time);
   OfxStatus st = ofx_param_write_values(p, arg);
   va_end(arg);
+  for (int k = 0; k < 4; k++) {
+    d[k] = p->d[k];
+    i[k] = p->i[k];
+  }
+  s = p->s;
   if (p->instance != nullptr) p->instance->param_mutex.unlock();
+  if (st == kOfxStatOK) ofx_notify_param_changed(p, time, d, i, s.c_str());
   return st;
 }
 
@@ -1010,16 +1059,47 @@ static OfxStatus ofx_clip_get_image(OfxImageClipHandle clipHandle, OfxTime time,
   if (!clip->connected) return kOfxStatFailed;
 
   void* data = clip->is_output ? inst->out_ptr : inst->in_ptr;
-  if (data == nullptr) return kOfxStatFailed;
 
   const int w = inst->width;
   const int h = inst->height;
   if (w <= 0 || h <= 0) return kOfxStatFailed;
 
   const bool is_float = (inst->depth == kOfxBitDepthFloat);
+  const size_t pixel_count = size_t(w) * size_t(h);
 
   OfxImage* img = new OfxImage();
   img->instance = inst;
+
+  if (!clip->is_output && inst->frame_request_func != nullptr
+      && qAbs(time - inst->time_frames) > 1.0e-6) {
+    std::vector<unsigned char> requested_topdown(pixel_count * 4, 0);
+    if (!inst->frame_request_func(inst->frame_request_user, time, w, h, requested_topdown)
+        || requested_topdown.size() != pixel_count * 4) {
+      delete img;
+      return kOfxStatFailed;
+    }
+    if (is_float) {
+      img->float_data.resize(pixel_count * 4);
+      for (int y = 0; y < h; y++) {
+        const unsigned char* src = requested_topdown.data() + size_t(h - 1 - y) * size_t(w) * 4;
+        float* dst = img->float_data.data() + size_t(y) * size_t(w) * 4;
+        for (size_t k = 0; k < size_t(w) * 4; k++) dst[k] = float(src[k]) / 255.0f;
+      }
+      data = img->float_data.data();
+    } else {
+      img->byte_data.resize(pixel_count * 4);
+      for (int y = 0; y < h; y++) {
+        memcpy(img->byte_data.data() + size_t(y) * size_t(w) * 4,
+               requested_topdown.data() + size_t(h - 1 - y) * size_t(w) * 4,
+               size_t(w) * 4);
+      }
+      data = img->byte_data.data();
+    }
+  } else if (data == nullptr) {
+    delete img;
+    return kOfxStatFailed;
+  }
+
   OfxPropSet& p = img->props;
   p.set_string(kOfxPropType, 0, kOfxTypeImage);
   p.set_string(kOfxImageEffectPropPixelDepth, 0, inst->depth);
@@ -1571,6 +1651,14 @@ static OfxInteractSuiteV1 g_interact_suite = {
 static OfxHost g_ofx_host;
 static OfxPropSet g_ofx_host_props;
 static bool g_ofx_host_ready = false;
+static void* g_ofx_host_os_handle = nullptr;
+
+void ofx_set_host_os_handle(void* handle) {
+  g_ofx_host_os_handle = handle;
+  if (g_ofx_host_ready) {
+    g_ofx_host_props.set_pointer(kOfxPropHostOSHandle, 0, handle);
+  }
+}
 
 static const void* ofx_fetch_suite(OfxPropertySetHandle host, const char* suiteName, int suiteVersion) {
   (void)host;
@@ -1600,6 +1688,7 @@ static void ofx_init_host() {
   // the display label.
   h.set_string(kOfxPropName, 0, "Resolve");
   h.set_string(kOfxPropLabel, 0, "OlivePLUS");
+  h.set_pointer(kOfxPropHostOSHandle, 0, g_ofx_host_os_handle);
   h.set_int(kOfxPropVersion, 0, 1);
   h.set_int(kOfxPropVersion, 1, 1);
   h.set_int(kOfxPropVersion, 2, 2);
@@ -1619,7 +1708,7 @@ static void ofx_init_host() {
   h.set_int(kOfxImageEffectPropSupportsMultipleClipPARs, 0, 0);
   h.set_int(kOfxImageEffectPropSupportsMultiResolution, 0, 1);
   h.set_int(kOfxImageEffectPropSupportsTiles, 0, 0);
-  h.set_int(kOfxImageEffectPropTemporalClipAccess, 0, 0);
+  h.set_int(kOfxImageEffectPropTemporalClipAccess, 0, 1);
   h.set_int(kOfxImageEffectHostPropIsBackground, 0, 0);
   h.set_int(kOfxImageEffectPropSetableFrameRate, 0, 0);
   h.set_int(kOfxImageEffectPropSetableFielding, 0, 0);
@@ -2581,6 +2670,11 @@ OfxInstance* ofx_instance_create(int plugin_index, double fps, int width, int he
   inst->fps = fps;
   inst->time_frames = 0.0;
   inst->is_generator = (desc->context == kOfxImageEffectContextGenerator);
+  int temporal_value = 0;
+  if (desc->props.get_int(kOfxImageEffectPropTemporalClipAccess, 0, &temporal_value)
+      && temporal_value != 0) {
+    inst->temporal_access = true;
+  }
 
   const std::string depth = entry->info.supports_float ? std::string(kOfxBitDepthFloat) : std::string(kOfxBitDepthByte);
   inst->depth = depth;
@@ -2591,6 +2685,7 @@ OfxInstance* ofx_instance_create(int plugin_index, double fps, int width, int he
   p.set_string(kOfxImageEffectPropContext, 0, desc->context);
   p.set_pointer(kOfxPropInstanceData, 0, nullptr);
   p.set_pointer(kOfxImageEffectPropPluginHandle, 0, entry->plugin);
+  p.set_pointer(kOfxPropHostOSHandle, 0, g_ofx_host_os_handle);
   p.set_double(kOfxImageEffectPropProjectSize, 0, double(project_width));
   p.set_double(kOfxImageEffectPropProjectSize, 1, double(project_height));
   p.set_double(kOfxImageEffectPropProjectExtent, 0, double(project_width));
@@ -2624,6 +2719,11 @@ OfxInstance* ofx_instance_create(int plugin_index, double fps, int width, int he
     int iv = 0;
     ci->optional = cd->props.get_int(kOfxImageClipPropOptional, 0, &iv) && iv != 0;
     ci->connected = ci->is_output || !ci->optional;
+    int temporal_value = 0;
+    if (cd->props.get_int(kOfxImageEffectPropTemporalClipAccess, 0, &temporal_value)
+        && temporal_value != 0) {
+      inst->temporal_access = true;
+    }
 
     OfxPropSet& cp = ci->props;
     cp.set_string(kOfxPropType, 0, kOfxTypeClip);
@@ -2712,6 +2812,9 @@ void ofx_instance_destroy(OfxInstance* inst) {
   inst->live_textures.clear();
   if (inst->created && inst->entry != nullptr && inst->entry->plugin != nullptr && inst->entry->plugin->mainEntry != nullptr) {
     OfxGLContextGuard gl_context_guard;
+    if (inst->edit_open) {
+      ofx_instance_end_edit(inst);
+    }
     inst->entry->plugin->mainEntry(kOfxActionDestroyInstance, inst, nullptr, nullptr);
   }
   delete inst;
@@ -2804,6 +2907,106 @@ void ofx_instance_set_param_callbacks(OfxInstance* inst, OfxParamEvalFunc eval_f
 void ofx_instance_set_param_animating(OfxInstance* inst, int param_index, bool animating) {
   OfxParamInst* p = ofx_param_at(inst, param_index);
   if (p != nullptr) p->props.set_int(kOfxParamPropIsAnimating, 0, animating ? 1 : 0);
+}
+
+void ofx_instance_set_param_changed_callback(OfxInstance* inst, OfxParamChangedFunc callback, void* user) {
+  if (inst == nullptr) return;
+  inst->param_changed_func = callback;
+  inst->param_changed_user = user;
+}
+
+void ofx_instance_set_frame_request_callback(OfxInstance* inst, OfxFrameRequestFunc callback, void* user) {
+  if (inst == nullptr) return;
+  inst->frame_request_func = callback;
+  inst->frame_request_user = user;
+}
+
+void ofx_instance_set_time(OfxInstance* inst, double time_frames, double fps) {
+  if (inst == nullptr) return;
+  if (fps > 0.0) inst->fps = fps;
+  inst->time_frames = time_frames;
+  OfxPropSet& p = inst->props;
+  p.set_double(kOfxPropTime, 0, time_frames);
+  p.set_double(kOfxImageEffectPropFrameRate, 0, inst->fps > 0.0 ? inst->fps : 30.0);
+  double sx = 1.0;
+  double sy = 1.0;
+  if (inst->width > 0 && inst->project_width > 0) sx = double(inst->width) / double(inst->project_width);
+  if (inst->height > 0 && inst->project_height > 0) sy = double(inst->height) / double(inst->project_height);
+  p.set_double(kOfxImageEffectPropRenderScale, 0, sx);
+  p.set_double(kOfxImageEffectPropRenderScale, 1, sy);
+}
+
+bool ofx_instance_begin_edit(OfxInstance* inst) {
+  if (inst == nullptr || !inst->created || inst->entry == nullptr || inst->entry->plugin == nullptr
+      || inst->entry->plugin->mainEntry == nullptr) {
+    return false;
+  }
+  if (inst->edit_open) return true;
+  OfxGLContextGuard gl_context_guard;
+  OfxStatus st = inst->entry->plugin->mainEntry(kOfxActionBeginInstanceEdit, inst, nullptr, nullptr);
+  if (st == kOfxStatOK || st == kOfxStatReplyDefault) {
+    inst->edit_open = true;
+    qInfo() << "OFX: begin instance edit" << QString::fromStdString(inst->entry->info.identifier) << int(st);
+    return true;
+  }
+  qWarning() << "OFX: begin instance edit failed" << QString::fromStdString(inst->entry->info.identifier) << int(st);
+  return false;
+}
+
+bool ofx_instance_is_editing(const OfxInstance* inst) {
+  return inst != nullptr && inst->edit_open;
+}
+
+void ofx_instance_end_edit(OfxInstance* inst) {
+  if (inst == nullptr) return;
+  if (inst->edit_open && inst->created && inst->entry != nullptr && inst->entry->plugin != nullptr
+      && inst->entry->plugin->mainEntry != nullptr) {
+    OfxGLContextGuard gl_context_guard;
+    OfxStatus st = inst->entry->plugin->mainEntry(kOfxActionEndInstanceEdit, inst, nullptr, nullptr);
+    qInfo() << "OFX: end instance edit" << QString::fromStdString(inst->entry->info.identifier) << int(st);
+  }
+  inst->edit_open = false;
+}
+
+bool ofx_instance_press_button(OfxInstance* inst, int param_index, double time_frames, double fps) {
+  if (inst == nullptr || !inst->created || inst->entry == nullptr || inst->entry->plugin == nullptr
+      || inst->entry->plugin->mainEntry == nullptr) {
+    return false;
+  }
+  OfxParamInst* p = ofx_param_at(inst, param_index);
+  if (p == nullptr || p->type != kOfxParamTypePushButton) return false;
+  if (fps <= 0.0) fps = (inst->fps > 0.0) ? inst->fps : 30.0;
+  inst->fps = fps;
+  inst->time_frames = time_frames;
+  OfxPropSet& props = inst->props;
+  props.set_double(kOfxPropTime, 0, time_frames);
+  props.set_double(kOfxImageEffectPropFrameRate, 0, fps);
+  double sx = 1.0;
+  double sy = 1.0;
+  if (inst->width > 0 && inst->project_width > 0) sx = double(inst->width) / double(inst->project_width);
+  if (inst->height > 0 && inst->project_height > 0) sy = double(inst->height) / double(inst->project_height);
+  props.set_double(kOfxImageEffectPropRenderScale, 0, sx);
+  props.set_double(kOfxImageEffectPropRenderScale, 1, sy);
+
+  OfxGLContextGuard gl_context_guard;
+  OfxPropSet reason_args;
+  reason_args.set_string(kOfxPropChangeReason, 0, kOfxChangeUserEdited);
+  inst->entry->plugin->mainEntry(kOfxActionBeginInstanceChanged, inst, ofx_ps_handle(&reason_args), nullptr);
+
+  OfxPropSet changed_args;
+  changed_args.set_string(kOfxPropType, 0, kOfxTypeParameter);
+  changed_args.set_string(kOfxPropName, 0, p->name);
+  changed_args.set_string(kOfxPropChangeReason, 0, kOfxChangeUserEdited);
+  changed_args.set_double(kOfxPropTime, 0, time_frames);
+  changed_args.set_double(kOfxImageEffectPropRenderScale, 0, sx);
+  changed_args.set_double(kOfxImageEffectPropRenderScale, 1, sy);
+  OfxStatus st = inst->entry->plugin->mainEntry(kOfxActionInstanceChanged, inst,
+                                                 ofx_ps_handle(&changed_args), nullptr);
+
+  inst->entry->plugin->mainEntry(kOfxActionEndInstanceChanged, inst, ofx_ps_handle(&reason_args), nullptr);
+  qInfo() << "OFX: button" << QString::fromStdString(p->name) << "on"
+          << QString::fromStdString(inst->entry->info.identifier) << int(st);
+  return st == kOfxStatOK || st == kOfxStatReplyDefault;
 }
 
 bool ofx_render_frame(OfxInstance* inst, double time_frames, double fps, int width, int height,
@@ -2900,6 +3103,7 @@ bool ofx_render_frame(OfxInstance* inst, double time_frames, double fps, int wid
   seq_args.set_int(kOfxImageEffectPropSequentialRenderStatus, 0, 0);
   seq_args.set_int(kOfxImageEffectPropInteractiveRenderStatus, 0, 0);
 
+  inst->in_render = true;
   plugin->mainEntry(kOfxImageEffectActionBeginSequenceRender, inst, ofx_ps_handle(&seq_args), nullptr);
 
   OfxPropSet render_args;
@@ -2918,6 +3122,7 @@ bool ofx_render_frame(OfxInstance* inst, double time_frames, double fps, int wid
   OfxStatus status = plugin->mainEntry(kOfxImageEffectActionRender, inst, ofx_ps_handle(&render_args), nullptr);
 
   plugin->mainEntry(kOfxImageEffectActionEndSequenceRender, inst, ofx_ps_handle(&seq_args), nullptr);
+  inst->in_render = false;
 
   // release any images the plug-in forgot to release, so no stale handles survive the frame
   for (size_t i = 0; i < inst->live_images.size(); i++) {
@@ -3075,6 +3280,7 @@ bool ofx_render_frame_gl(OfxInstance* inst, double time_frames, double fps, int 
   bool rendered_ok = false;
   OfxStatus status = kOfxStatFailed;
   OfxPlugin* plugin = inst->entry->plugin;
+  inst->in_render = true;
 
   do {
     if (has_input && input_texture != 0) {
@@ -3173,6 +3379,7 @@ bool ofx_render_frame_gl(OfxInstance* inst, double time_frames, double fps, int 
 
     rendered_ok = ofx_gl_flip_copy(f, out_stage, fbo, output_texture, width, height);
   } while (false);
+  inst->in_render = false;
 
   if (attached) {
     plugin->mainEntry(kOfxActionOpenGLContextDetached, inst, nullptr, nullptr);

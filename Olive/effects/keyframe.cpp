@@ -21,11 +21,17 @@
 #include "keyframe.h"
 
 #include <QVector>
+#include <QtMath>
 
 #include "effectfields.h"
 #include "undo/undo.h"
 #include "undo/undostack.h"
 #include "panels/panels.h"
+
+QVector<KeyframeClipboardItem>& keyframe_clipboard() {
+  static QVector<KeyframeClipboardItem> clipboard;
+  return clipboard;
+}
 
 namespace {
 
@@ -96,6 +102,7 @@ void set_side_handle(EffectKeyframe& key,
 
 struct EasedKeyframe {
   int type;
+  int easing;
   double pre_handle_x;
   double pre_handle_y;
   double post_handle_x;
@@ -108,6 +115,7 @@ EasedKeyframe compute_eased_keyframe(EffectField* field, int key, KeyframeEasing
 
   EasedKeyframe result;
   result.type = current.type;
+  result.easing = current.easing;
   result.pre_handle_x = current.pre_handle_x;
   result.pre_handle_y = current.pre_handle_y;
   result.post_handle_x = current.post_handle_x;
@@ -116,13 +124,31 @@ EasedKeyframe compute_eased_keyframe(EffectField* field, int key, KeyframeEasing
 
   if (easing == KEYFRAME_EASING_LINEAR) {
     result.type = EFFECT_KEYFRAME_LINEAR;
+    result.easing = KEYFRAME_EASING_LINEAR;
     return result;
   }
 
   if (easing == KEYFRAME_EASING_HOLD) {
     result.type = EFFECT_KEYFRAME_HOLD;
+    result.easing = KEYFRAME_EASING_LINEAR;
     return result;
   }
+
+  if (easing == KEYFRAME_EASING_STEP) {
+    result.type = EFFECT_KEYFRAME_LINEAR;
+    result.easing = KEYFRAME_EASING_STEP;
+    return result;
+  }
+
+  if (easing == KEYFRAME_EASING_ELASTIC
+      || easing == KEYFRAME_EASING_BOUNCE
+      || easing == KEYFRAME_EASING_RANDOM) {
+    result.type = EFFECT_KEYFRAME_LINEAR;
+    result.easing = easing;
+    return result;
+  }
+
+  result.easing = KEYFRAME_EASING_LINEAR;
 
   // Smoothing a keyframe that is already bezier must not throw away handles the user has dragged
   if (easing == KEYFRAME_EASING_SMOOTH && current.type == EFFECT_KEYFRAME_BEZIER) {
@@ -163,6 +189,104 @@ EffectKeyframe::EffectKeyframe()
   pre_handle_y = 0;
   post_handle_x = 40;
   post_handle_y = 0;
+  easing = KEYFRAME_EASING_LINEAR;
+  easing_strength = 0.35;
+  easing_count = 4;
+  easing_seed = 0;
+  easing_step_size = 8;
+  easing_amplitude = 1.0;
+  easing_decay = 0.75;
+}
+
+double evaluate_keyframe_easing(int easing, double progress, long start_time, long end_time,
+                                double strength, int count, int seed_value, int step_size,
+                                double amplitude, double decay) {
+  const double t = qBound(0.0, progress, 1.0);
+  const double pi = 3.14159265358979323846;
+  const double safe_strength = qBound(0.0, qIsFinite(strength) ? strength : 0.35, 2.0);
+  const int safe_count = qBound(1, count, 32);
+  const double safe_amplitude = qBound(0.0, qIsFinite(amplitude) ? amplitude : 1.0, 2.0);
+  const double safe_decay = qBound(0.0, qIsFinite(decay) ? decay : 0.75, 1.0);
+
+  if (t <= 0.0 || t >= 1.0) {
+    return t;
+  }
+
+  switch (easing) {
+  case KEYFRAME_EASING_ELASTIC:
+  {
+    // Simple elastic settle: fast movement that overshoots and oscillates into the destination.
+    // Amplitude scales the overshoot from a straight line (0). Decay controls how fast it settles
+    // (0.75 gives the classic 2^-10t falloff).
+    const double period = 0.3;
+    const double offset = period * 0.25;
+    const double decay_rate = safe_decay * (10.0 / 0.75);
+    const double raw = 1.0 + qPow(2.0, -decay_rate * t) * qSin((t - offset) * 2.0 * pi / period);
+    return t + safe_amplitude * (raw - t);
+  }
+  case KEYFRAME_EASING_BOUNCE:
+  {
+    // Simple bounce: the value drops and bounces with decreasing height into the destination.
+    // Amplitude scales the rebound height. Decay controls how fast later rebounds shrink
+    // (0.75 gives the classic 1/4 height per rebound).
+    const double bounces = 2.75;
+    double x = t;
+    if (x < 1.0 / bounces) {
+      return 7.5625 * x * x;
+    }
+
+    double base_value;
+    int bounce_index;
+    if (x < 2.0 / bounces) {
+      x -= 1.5 / bounces;
+      base_value = 7.5625 * x * x + 0.75;
+      bounce_index = 0;
+    } else if (x < 2.5 / bounces) {
+      x -= 2.25 / bounces;
+      base_value = 7.5625 * x * x + 0.9375;
+      bounce_index = 1;
+    } else {
+      x -= 2.625 / bounces;
+      base_value = 7.5625 * x * x + 0.984375;
+      bounce_index = 2;
+    }
+
+    const double classic_depth = 0.25 * qPow(0.25, bounce_index);
+    const double shape = (1.0 - base_value) / classic_depth;
+    const double depth = safe_amplitude * 0.25 * qPow(1.0 - safe_decay, bounce_index) * shape;
+    return 1.0 - depth;
+  }
+  case KEYFRAME_EASING_RANDOM:
+  {
+    // Seeded, repeatable smooth noise. Segment times also vary the seed so adjacent intervals
+    // do not repeat the same random path.
+    const int points = qBound(2, safe_count, 32);
+    const double point = t * double(points);
+    const int index = int(qFloor(point));
+    const double f = point - double(index);
+    const double smooth = f * f * (3.0 - 2.0 * f);
+    const quint32 base_state = quint32(seed_value) ^ (quint32(start_time) * 1664525u)
+        ^ (quint32(end_time) * 1013904223u) ^ 0x9e3779b9u;
+    const auto noise_at = [base_state](int i) {
+      quint32 value = base_state + quint32(i) * 0x6d2b79f5u + 0x9e3779b9u;
+      value = (value ^ (value >> 16)) * 0x7feb352du;
+      value = (value ^ (value >> 15)) * 0x846ca68bu;
+      value ^= value >> 16;
+      return (double(value & 0xffffu) / 32767.5) - 1.0;
+    };
+    const double noise0 = noise_at(index);
+    const double noise1 = noise_at(index + 1);
+    const double noise = noise0 + (noise1 - noise0) * smooth;
+    return t + safe_strength * qSin(pi * t) * noise;
+  }
+  case KEYFRAME_EASING_STEP:
+  {
+    const int steps = qBound(2, step_size, 64);
+    return qFloor(t * double(steps)) / double(steps);
+  }
+  default:
+    return t;
+  }
 }
 
 void delete_keyframes(QVector<EffectField *>& selected_key_fields, QVector<int> &selected_keys) {
@@ -206,6 +330,7 @@ void apply_keyframe_easing(EffectField* field, int key, KeyframeEasing easing) {
   EffectKeyframe& keyframe = field->keyframes[key];
 
   keyframe.type = result.type;
+  keyframe.easing = result.easing;
 
   if (result.rebuild_handles) {
     keyframe.pre_handle_x = result.pre_handle_x;
@@ -235,6 +360,9 @@ void apply_keyframe_easing(QVector<EffectField *> &fields, QVector<int> &keys, K
 
     if (keyframe.type != result.type) {
       ca->append(new SetInt(&keyframe.type, result.type));
+    }
+    if (keyframe.easing != result.easing) {
+      ca->append(new SetInt(&keyframe.easing, result.easing));
     }
 
     if (result.rebuild_handles) {

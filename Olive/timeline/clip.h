@@ -27,6 +27,7 @@
 #include <QVector>
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLTexture>
+#include <vector>
 
 #include "rendering/cacher.h"
 
@@ -201,6 +202,8 @@ public:
   void Open();
   void Cache(long playhead, bool scrubbing, QVector<Clip*> &nests, int playback_speed);
   bool Retrieve();
+  bool ReadSourceFrameAt(long playhead, std::vector<unsigned char>& rgba_topdown,
+                         int& width, int& height);
   void Close(bool wait);
   bool IsOpen();
 
@@ -251,6 +254,7 @@ private:
 
   Cacher cacher;
   long cacher_frame;
+  QMutex source_frame_lock_;
 
   QVector<Marker> markers;
   QColor color_;

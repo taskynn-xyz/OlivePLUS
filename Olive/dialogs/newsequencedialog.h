@@ -24,6 +24,7 @@
 #include <QDialog>
 #include <QComboBox>
 #include <QSpinBox>
+#include <QDoubleSpinBox>
 #include <QLineEdit>
 
 #include "panels/project.h"
@@ -143,9 +144,9 @@ private:
   QComboBox* interlacing_combobox;
 
   /**
-   * @brief ComboBox to set the frame rate
+   * @brief Spin box to set the frame rate (up to 1000 FPS)
    */
-  QComboBox* frame_rate_combobox;
+  QDoubleSpinBox* frame_rate_spinbox;
 
   /**
    * @brief ComboBox to set the audio frequence

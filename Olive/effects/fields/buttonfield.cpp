@@ -4,6 +4,8 @@
 
 ButtonField::ButtonField(EffectRow *parent, const QString &string) :
   EffectField(parent, nullptr, EFFECT_FIELD_UI),
+  checkable_(false),
+  checked_(false),
   button_text_(string)
 {}
 

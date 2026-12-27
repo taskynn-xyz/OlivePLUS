@@ -258,7 +258,13 @@ void FocusFilter::cut() {
   if (olive::ActiveSequence != nullptr) {
     QDockWidget* focused_panel = get_focused_panel();
     if (panel_effect_controls == focused_panel) {
-      panel_effect_controls->copy(true);
+      if (panel_effect_controls->keyframe_focus()) {
+        panel_effect_controls->copy_selected_keyframes(true);
+      } else {
+        panel_effect_controls->copy(true);
+      }
+    } else if (focused_panel == panel_graph_editor) {
+      panel_graph_editor->copy_selected_keys(true);
     } else {
       panel_timeline->copy(true);
     }
@@ -269,7 +275,13 @@ void FocusFilter::copy() {
   if (olive::ActiveSequence != nullptr) {
     QDockWidget* focused_panel = get_focused_panel();
     if (panel_effect_controls == focused_panel) {
-      panel_effect_controls->copy(false);
+      if (panel_effect_controls->keyframe_focus()) {
+        panel_effect_controls->copy_selected_keyframes(false);
+      } else {
+        panel_effect_controls->copy(false);
+      }
+    } else if (focused_panel == panel_graph_editor) {
+      panel_graph_editor->copy_selected_keys(false);
     } else {
       panel_timeline->copy(false);
     }

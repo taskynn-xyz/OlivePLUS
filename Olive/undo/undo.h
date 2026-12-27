@@ -349,6 +349,31 @@ private:
   bool done;
 };
 
+class KeyframeInsert : public OliveAction {
+public:
+  KeyframeInsert(EffectField* ifield, int index, const EffectKeyframe& key);
+  virtual void doUndo() override;
+  virtual void doRedo() override;
+private:
+  EffectField* field;
+  int index;
+  EffectKeyframe key;
+};
+
+class SetEffectKeyframe : public OliveAction {
+public:
+  SetEffectKeyframe(EffectField* ifield, int index, const EffectKeyframe& key);
+  SetEffectKeyframe(EffectField* ifield, int index,
+                    const EffectKeyframe& old_key, const EffectKeyframe& new_key);
+  virtual void doUndo() override;
+  virtual void doRedo() override;
+private:
+  EffectField* field;
+  int index;
+  EffectKeyframe old_key;
+  EffectKeyframe new_key;
+};
+
 enum SetClipPropertyType {
   kSetClipPropertyAutoscale,
   kSetClipPropertyReversed,

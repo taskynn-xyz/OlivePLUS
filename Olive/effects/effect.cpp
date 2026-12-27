@@ -68,6 +68,7 @@
 #include "effects/internal/frei0reffect.h"
 #include "effects/internal/richtexteffect.h"
 #include "effects/internal/titleeffect.h"
+#include "effects/internal/extrudedtexteffect.h"
 #include "effects/internal/shapeeffect.h"
 #include "effects/internal/threedtransform.h"
 #include "effects/internal/cameraeffect.h"
@@ -98,6 +99,7 @@ EffectPtr Effect::Create(Clip* c, const EffectMeta* em) {
 #endif
     case EFFECT_INTERNAL_RICHTEXT: return std::make_shared<RichTextEffect>(c, em);
     case EFFECT_INTERNAL_TITLE: return std::make_shared<TitleEffect>(c, em);
+    case EFFECT_INTERNAL_EXTRUDED_TEXT: return std::make_shared<ExtrudedTextEffect>(c, em);
     case EFFECT_INTERNAL_TRANSFORM_3D: return std::make_shared<ThreeDTransformEffect>(c, em);
     case EFFECT_INTERNAL_SHAPE: return std::make_shared<ShapeEffect>(c, em);
     case EFFECT_INTERNAL_CAMERA: return std::make_shared<CameraEffect>(c, em);
@@ -517,6 +519,11 @@ bool Effect::AlwaysUpdate()
   return false;
 }
 
+bool Effect::HasExternalChange(double)
+{
+  return false;
+}
+
 bool Effect::IsEnabled() {
   return enabled_;
 }
@@ -604,6 +611,20 @@ void Effect::load(QXmlStreamReader& stream) {
                       key.post_handle_x = attr.value().toDouble();
                     } else if (attr.name() == "posthy") {
                       key.post_handle_y = attr.value().toDouble();
+                    } else if (attr.name() == "easing") {
+                      key.easing = attr.value().toInt();
+                    } else if (attr.name() == "easingstrength") {
+                      key.easing_strength = attr.value().toDouble();
+                    } else if (attr.name() == "easingcount") {
+                      key.easing_count = attr.value().toInt();
+                    } else if (attr.name() == "easingseed") {
+                      key.easing_seed = attr.value().toInt();
+                    } else if (attr.name() == "easingsteps") {
+                      key.easing_step_size = attr.value().toInt();
+                    } else if (attr.name() == "easingamplitude") {
+                      key.easing_amplitude = attr.value().toDouble();
+                    } else if (attr.name() == "easingdecay") {
+                      key.easing_decay = attr.value().toDouble();
                     }
                   }
                   field->keyframes.append(key);
@@ -653,6 +674,13 @@ void Effect::save(QXmlStreamWriter& stream) {
             stream.writeAttribute("prehy", QString::number(key.pre_handle_y));
             stream.writeAttribute("posthx", QString::number(key.post_handle_x));
             stream.writeAttribute("posthy", QString::number(key.post_handle_y));
+            stream.writeAttribute("easing", QString::number(key.easing));
+            stream.writeAttribute("easingstrength", QString::number(key.easing_strength, 'g', 12));
+            stream.writeAttribute("easingcount", QString::number(key.easing_count));
+            stream.writeAttribute("easingseed", QString::number(key.easing_seed));
+            stream.writeAttribute("easingsteps", QString::number(key.easing_step_size));
+            stream.writeAttribute("easingamplitude", QString::number(key.easing_amplitude, 'g', 12));
+            stream.writeAttribute("easingdecay", QString::number(key.easing_decay, 'g', 12));
             stream.writeEndElement(); // key
           }
           stream.writeEndElement(); // field
@@ -760,7 +788,8 @@ void Effect::open() {
     qWarning() << "Tried to open an effect that was already open";
     close();
   }
-  if (olive::CurrentRuntimeConfig.shaders_are_enabled && (Flags() & (ShaderFlag | PostShaderFlag))) {
+  if (olive::CurrentRuntimeConfig.shaders_are_enabled
+      && (Flags() & (ShaderFlag | PostShaderFlag | PostTransformShaderFlag))) {
     if (QOpenGLContext::currentContext() == nullptr) {
       qWarning() << "No current context to create a shader program for - will retry next repaint";
     } else {
@@ -819,7 +848,7 @@ void Effect::startEffect() {
     qWarning() << "Tried to start a closed effect - opening";
   }
   if (olive::CurrentRuntimeConfig.shaders_are_enabled
-      && (Flags() & (Effect::ShaderFlag | Effect::PostShaderFlag))
+      && (Flags() & (Effect::ShaderFlag | Effect::PostShaderFlag | Effect::PostTransformShaderFlag))
       && is_glsl_linked()) {
     bound = glslProgram->bind();
   }
@@ -938,7 +967,9 @@ GLuint Effect::process_superimpose(double timecode) {
     dimensions_changed = true;
   }
 
-  if (valueHasChanged(timecode) || dimensions_changed || AlwaysUpdate()) {
+  const bool own_changed = valueHasChanged(timecode);
+  const bool external_changed = HasExternalChange(timecode);
+  if (own_changed || dimensions_changed || AlwaysUpdate() || external_changed) {
     redraw(timecode);
     redrew_image = true;
   }

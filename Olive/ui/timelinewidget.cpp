@@ -22,6 +22,7 @@
 
 #include <QPainter>
 #include <QPainterPath>
+#include <QMutexLocker>
 #include <QLinearGradient>
 #include <QColor>
 #include <cstring>
@@ -65,6 +66,8 @@
 #include "dialogs/clippropertiesdialog.h"
 #include "global/debug.h"
 #include "effects/effect.h"
+#include "effects/effectfield.h"
+#include "effects/effectrow.h"
 #include "effects/internal/solideffect.h"
 
 #define MAX_TEXT_WIDTH 20
@@ -102,7 +105,8 @@ bool clip_has_effect(Clip* clip, int internal) {
 bool clip_has_text_effect(Clip* clip) {
   return clip_has_effect(clip, EFFECT_INTERNAL_TEXT)
       || clip_has_effect(clip, EFFECT_INTERNAL_RICHTEXT)
-      || clip_has_effect(clip, EFFECT_INTERNAL_TITLE);
+      || clip_has_effect(clip, EFFECT_INTERNAL_TITLE)
+      || clip_has_effect(clip, EFFECT_INTERNAL_EXTRUDED_TEXT);
 }
 
 QVector<ClipBadgeKind> clip_badges(Clip* clip) {
@@ -979,8 +983,12 @@ void TimelineWidget::dragMoveEvent(QDragMoveEvent *event) {
     if (olive::ActiveSequence != nullptr) {
       QPoint pos = event->pos();
       panel_timeline->scroll_to_frame(panel_timeline->getTimelineFrameFromScreenPoint(event->pos().x()));
-      update_ghosts(pos, event->keyboardModifiers() & Qt::ShiftModifier);
-      panel_timeline->move_insert = ((event->keyboardModifiers() & Qt::ControlModifier) && (panel_timeline->tool == TIMELINE_TOOL_POINTER || panel_timeline->importing));
+      update_ghosts(pos,
+                    event->keyboardModifiers() & Qt::ShiftModifier,
+                    event->keyboardModifiers() & Qt::ControlModifier);
+      panel_timeline->move_insert = ((event->keyboardModifiers() & Qt::ControlModifier)
+                                     && (panel_timeline->tool == TIMELINE_TOOL_POINTER || panel_timeline->importing)
+                                     && panel_timeline->trim_target == -1);
       update_ui(false);
     }
   }
@@ -1048,6 +1056,7 @@ void TimelineWidget::wheelEvent(QWheelEvent *event) {
 void TimelineWidget::dragLeaveEvent(QDragLeaveEvent* event) {
   event->accept();
   if (panel_timeline->importing) {
+    clear_stretched_keyframes(true);
     if (panel_timeline->importing_files) {
       olive::UndoStack.undo();
     }
@@ -1295,6 +1304,7 @@ void TimelineWidget::mousePressEvent(QMouseEvent *event) {
       int comp = 0;
       switch (panel_timeline->creating_object) {
       case ADD_OBJ_TITLE:
+      case ADD_OBJ_EXTRUDED_TEXT:
       case ADD_OBJ_SOLID:
       case ADD_OBJ_SHAPE:
       case ADD_OBJ_NULL:
@@ -1683,6 +1693,17 @@ void TimelineWidget::mouseReleaseEvent(QMouseEvent *event) {
     bool shift = (event->modifiers() & Qt::ShiftModifier);
     bool ctrl = (event->modifiers() & Qt::ControlModifier);
 
+    if (event->button() == Qt::LeftButton && panel_timeline->moving_proc
+        && panel_timeline->tool == TIMELINE_TOOL_POINTER
+        && panel_timeline->trim_target >= 0 && !panel_timeline->ghosts.isEmpty()) {
+      update_ghosts(event->pos(), shift, ctrl);
+    }
+
+    update_stretched_keyframes(ctrl
+                               && panel_timeline->tool == TIMELINE_TOOL_POINTER
+                               && panel_timeline->trim_target >= 0
+                               && panel_timeline->transition_select == kTransitionNone);
+
     if (event->button() == Qt::LeftButton) {
       ComboAction* ca = new ComboAction();
       bool push_undo = false;
@@ -1720,7 +1741,8 @@ void TimelineWidget::mouseReleaseEvent(QMouseEvent *event) {
             add.append(c);
             ca->append(new AddClipCommand(olive::ActiveSequence.get(), add));
 
-            if (c->track() < 0 && olive::CurrentConfig.add_default_effects_to_clips) {
+            if (c->track() < 0 && olive::CurrentConfig.add_default_effects_to_clips
+                && panel_timeline->creating_object != ADD_OBJ_EXTRUDED_TEXT) {
               // default video effects (before custom effects)
               c->effects.append(Effect::Create(c.get(), Effect::GetInternalMeta(EFFECT_INTERNAL_TRANSFORM, EFFECT_TYPE_EFFECT)));
             }
@@ -1731,6 +1753,11 @@ void TimelineWidget::mouseReleaseEvent(QMouseEvent *event) {
               // fields, matching the "Text" effect in the Effects panel
               c->set_name(tr("Title"));
               c->effects.append(Effect::Create(c.get(), Effect::GetInternalMeta(EFFECT_INTERNAL_TEXT, EFFECT_TYPE_EFFECT)));
+              break;
+            case ADD_OBJ_EXTRUDED_TEXT:
+              c->set_name(tr("Extruded Text"));
+              c->effects.append(Effect::Create(c.get(), Effect::GetInternalMeta(EFFECT_INTERNAL_TRANSFORM_3D, EFFECT_TYPE_EFFECT)));
+              c->effects.append(Effect::Create(c.get(), Effect::GetInternalMeta(EFFECT_INTERNAL_EXTRUDED_TEXT, EFFECT_TYPE_EFFECT)));
               break;
             case ADD_OBJ_SOLID:
               c->set_name(tr("Solid Color"));
@@ -1933,7 +1960,8 @@ void TimelineWidget::mouseReleaseEvent(QMouseEvent *event) {
             // if we're not holding alt, this will just be a move
 
             // if the user is holding ctrl, perform an insert rather than an overwrite
-            if (panel_timeline->tool == TIMELINE_TOOL_POINTER && ctrl) {
+            if (panel_timeline->tool == TIMELINE_TOOL_POINTER && ctrl
+                && panel_timeline->trim_target == -1) {
 
               insert_clips(ca);
 
@@ -1993,6 +2021,25 @@ void TimelineWidget::mouseReleaseEvent(QMouseEvent *event) {
                 // if this was a clip rather than a transition
 
                 c->move(ca, (g.in - g.old_in), (g.out - g.old_out), (g.clip_in - g.old_clip_in), (g.track - g.old_track), false, true);
+
+                for (int j = 0; j < stretch_keyframes_.size(); ++j) {
+                  const StretchKeyframeState& state = stretch_keyframes_.at(j);
+                  if (state.clip_index == g.clip && state.field != nullptr) {
+                    EffectKeyframe new_key;
+                    {
+                      QMutexLocker locker(&state.field->value_mutex_);
+                      if (state.key_index < 0 || state.key_index >= state.field->keyframes.size()) continue;
+                      new_key = state.field->keyframes.at(state.key_index);
+                    }
+                    if (new_key.time != state.old_key.time
+                        || new_key.pre_handle_x != state.old_key.pre_handle_x
+                        || new_key.post_handle_x != state.old_key.post_handle_x) {
+                      ca->append(new SetEffectKeyframe(state.field, state.key_index,
+                                                       state.old_key, new_key));
+                      push_undo = true;
+                    }
+                  }
+                }
 
               } else {
 
@@ -2275,6 +2322,7 @@ void TimelineWidget::mouseReleaseEvent(QMouseEvent *event) {
 
       // destroy all ghosts
       panel_timeline->ghosts.clear();
+      clear_stretched_keyframes(false);
 
       // clear split tracks
       panel_timeline->split_tracks.clear();
@@ -2295,6 +2343,125 @@ void TimelineWidget::mouseReleaseEvent(QMouseEvent *event) {
       update_ui(true);
     }
     panel_timeline->hand_moving = false;
+  }
+}
+
+void TimelineWidget::update_stretched_keyframes(bool enabled) {
+  bool found_target = false;
+  if (enabled) {
+    for (int i = 0; i < panel_timeline->ghosts.size(); ++i) {
+      const Ghost& ghost = panel_timeline->ghosts.at(i);
+      if (ghost.clip == panel_timeline->trim_target
+          && ghost.transition == nullptr && ghost.trim_type != TRIM_NONE) {
+        found_target = true;
+        break;
+      }
+    }
+    if (!found_target) enabled = false;
+  }
+
+  if (enabled && stretch_keyframes_.isEmpty()) {
+    for (int g = 0; g < panel_timeline->ghosts.size(); ++g) {
+      const Ghost& ghost = panel_timeline->ghosts.at(g);
+      if (ghost.transition != nullptr || ghost.trim_type == TRIM_NONE
+          || ghost.clip < 0 || ghost.clip >= olive::ActiveSequence->clips.size()) {
+        continue;
+      }
+      Clip* clip = olive::ActiveSequence->clips.at(ghost.clip).get();
+      if (clip == nullptr) continue;
+      for (int i = 0; i < clip->effects.size(); ++i) {
+        Effect* effect = clip->effects.at(i).get();
+        for (int j = 0; j < effect->row_count(); ++j) {
+          EffectRow* row = effect->row(j);
+          for (int k = 0; k < row->FieldCount(); ++k) {
+            EffectField* field = row->Field(k);
+            QMutexLocker locker(&field->value_mutex_);
+            for (int l = 0; l < field->keyframes.size(); ++l) {
+              StretchKeyframeState state;
+              state.field = field;
+              state.key_index = l;
+              state.clip_index = ghost.clip;
+              state.old_key = field->keyframes.at(l);
+              stretch_keyframes_.append(state);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (stretch_keyframes_.isEmpty()) return;
+
+  bool changed = false;
+  for (int i = 0; i < stretch_keyframes_.size(); ++i) {
+    const StretchKeyframeState& state = stretch_keyframes_.at(i);
+    if (state.field == nullptr) continue;
+    QMutexLocker locker(&state.field->value_mutex_);
+    if (state.key_index < 0 || state.key_index >= state.field->keyframes.size()) continue;
+    EffectKeyframe& key = state.field->keyframes[state.key_index];
+    EffectKeyframe new_key = state.old_key;
+
+    const Ghost* clip_ghost = nullptr;
+    if (enabled) {
+      for (int g = 0; g < panel_timeline->ghosts.size(); ++g) {
+        const Ghost& ghost = panel_timeline->ghosts.at(g);
+        if (ghost.clip == state.clip_index && ghost.transition == nullptr
+            && ghost.trim_type != TRIM_NONE) {
+          clip_ghost = &ghost;
+          break;
+        }
+      }
+    }
+    if (clip_ghost != nullptr) {
+      const long old_length = clip_ghost->old_out - clip_ghost->old_in;
+      const long new_length = clip_ghost->out - clip_ghost->in;
+      if (old_length > 0 && new_length > 0) {
+        const double ratio = double(new_length) / double(old_length);
+        new_key.time = clip_ghost->clip_in
+            + qRound64(double(state.old_key.time - clip_ghost->old_clip_in) * ratio);
+        new_key.pre_handle_x = state.old_key.pre_handle_x * ratio;
+        new_key.post_handle_x = state.old_key.post_handle_x * ratio;
+      }
+    }
+
+    if (key.time != new_key.time
+        || key.pre_handle_x != new_key.pre_handle_x
+        || key.post_handle_x != new_key.post_handle_x) {
+      key.time = new_key.time;
+      key.pre_handle_x = new_key.pre_handle_x;
+      key.post_handle_x = new_key.post_handle_x;
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    update_effect_ui();
+  }
+}
+
+void TimelineWidget::clear_stretched_keyframes(bool restore) {
+  bool changed = false;
+  if (restore) {
+    for (int i = 0; i < stretch_keyframes_.size(); ++i) {
+      const StretchKeyframeState& state = stretch_keyframes_.at(i);
+      if (state.field != nullptr) {
+        QMutexLocker locker(&state.field->value_mutex_);
+        if (state.key_index < 0 || state.key_index >= state.field->keyframes.size()) continue;
+        EffectKeyframe& key = state.field->keyframes[state.key_index];
+        if (key.time != state.old_key.time
+            || key.pre_handle_x != state.old_key.pre_handle_x
+            || key.post_handle_x != state.old_key.post_handle_x) {
+          key.time = state.old_key.time;
+          key.pre_handle_x = state.old_key.pre_handle_x;
+          key.post_handle_x = state.old_key.post_handle_x;
+          changed = true;
+        }
+      }
+    }
+  }
+  stretch_keyframes_.clear();
+  if (changed) {
+    update_effect_ui();
   }
 }
 
@@ -2368,7 +2535,7 @@ void validate_transitions(Clip* c, int transition_type, long& frame_diff) {
   }
 }
 
-void TimelineWidget::update_ghosts(const QPoint& mouse_pos, bool lock_frame) {
+void TimelineWidget::update_ghosts(const QPoint& mouse_pos, bool lock_frame, bool ctrl_stretch) {
   int effective_tool = panel_timeline->tool;
   if (panel_timeline->importing || panel_timeline->creating) effective_tool = TIMELINE_TOOL_POINTER;
 
@@ -2692,6 +2859,14 @@ void TimelineWidget::update_ghosts(const QPoint& mouse_pos, bool lock_frame) {
     earliest_in_point = qMin(earliest_in_point, g.in);
   }
 
+  const bool can_stretch_keyframes = ctrl_stretch
+      && panel_timeline->tool == TIMELINE_TOOL_POINTER
+      && panel_timeline->trim_target >= 0
+      && panel_timeline->transition_select == kTransitionNone
+      && !panel_timeline->importing
+      && !panel_timeline->creating;
+  update_stretched_keyframes(can_stretch_keyframes);
+
   // apply changes to selections
   if (effective_tool != TIMELINE_TOOL_SLIP && !panel_timeline->importing && !panel_timeline->creating) {
     for (int i=0;i<olive::ActiveSequence->selections.size();i++) {
@@ -2775,7 +2950,8 @@ void TimelineWidget::mouseMoveEvent(QMouseEvent *event) {
     panel_timeline->move_insert = ((event->modifiers() & Qt::ControlModifier)
                                    && (panel_timeline->tool == TIMELINE_TOOL_POINTER
                                        || panel_timeline->importing
-                                       || panel_timeline->creating));
+                                       || panel_timeline->creating)
+                                   && panel_timeline->trim_target == -1);
 
     // if we're not currently resizing already, default track resizing to false (we'll set it to true later if
     // the user is still hovering over a track line)
@@ -2918,7 +3094,9 @@ void TimelineWidget::mouseMoveEvent(QMouseEvent *event) {
       } else if (panel_timeline->moving_proc) {
 
         // we're currently dragging ghosts
-        update_ghosts(event->pos(), event->modifiers() & Qt::ShiftModifier);
+        update_ghosts(event->pos(),
+                      event->modifiers() & Qt::ShiftModifier,
+                      event->modifiers() & Qt::ControlModifier);
 
       } else {
 
@@ -3480,7 +3658,9 @@ void TimelineWidget::mouseMoveEvent(QMouseEvent *event) {
         if (panel_timeline->transition_tool_proc) {
 
           // ghosts have been set up, so just run update
-          update_ghosts(event->pos(), event->modifiers() & Qt::ShiftModifier);
+          update_ghosts(event->pos(),
+                      event->modifiers() & Qt::ShiftModifier,
+                      event->modifiers() & Qt::ControlModifier);
 
         } else {
 
@@ -4214,15 +4394,19 @@ void TimelineWidget::paintEvent(QPaintEvent*) {
 
   // The clip and track layer is cached as a pixmap. Playhead moves and selection
   // changes only redraw the light overlay below, not thumbnails and waveforms.
+  const qreal dpr = devicePixelRatioF() > 0.0 ? devicePixelRatioF() : 1.0;
+  const QSize cache_size(qMax(1, qCeil(width() * dpr)), qMax(1, qCeil(height() * dpr)));
   const quint64 signature = compute_base_signature();
   if (!base_cache_valid_ || base_signature_ != signature
-      || base_cache_.isNull() || base_cache_.size() != size()) {
+      || base_cache_.isNull() || base_cache_.size() != cache_size
+      || !qFuzzyCompare(base_cache_.devicePixelRatio(), dpr)) {
     base_cache_valid_ = false;
     const qint64 max_cached_pixels = 16000000LL;
     if (width() > 0 && height() > 0
-        && qint64(width()) * qint64(height()) <= max_cached_pixels) {
-      QPixmap cache(size());
+        && qint64(cache_size.width()) * qint64(cache_size.height()) <= max_cached_pixels) {
+      QPixmap cache(cache_size);
       if (!cache.isNull()) {
+        cache.setDevicePixelRatio(dpr);
         QPainter cache_painter(&cache);
         draw_base_layer(cache_painter);
         base_cache_ = cache;

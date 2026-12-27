@@ -74,6 +74,7 @@ OliveGlobal::OliveGlobal() :
 
   // set default value
   enable_load_project_on_init = false;
+  recovery_load_started = false;
 
   // alloc QTranslator
   translator = std::unique_ptr<QTranslator>(new QTranslator());
@@ -103,6 +104,7 @@ void OliveGlobal::check_for_autorecovery_file() {
                                    "was detected. Would you like to open it?"),
                                 QMessageBox::Yes,
                                 QMessageBox::No) == QMessageBox::Yes) {
+        recovery_load_started = true;
         enable_load_project_on_init = false;
         OpenProjectWorker(autorecovery_filename, true);
       }
@@ -329,13 +331,13 @@ void OliveGlobal::finished_initialize() {
 
     enable_load_project_on_init = false;
 
-  } else {
-    // if we are not loading a project on launch and are running a release build, open the demo notice dialog
-#ifndef QT_DEBUG
+  } else if (!recovery_load_started
+             && olive::ActiveProjectFilename.isEmpty()
+             && olive::ActiveSequence == nullptr) {
+    // Show the welcome screen only when Olive did not open a project or recovery file.
     DemoNotice* d = new DemoNotice(olive::MainWindow);
     connect(d, SIGNAL(finished(int)), d, SLOT(deleteLater()));
     d->open();
-#endif
   }
 
   // Check for updates
@@ -412,13 +414,27 @@ void OliveGlobal::redo() {
 
 void OliveGlobal::paste() {
   if (olive::ActiveSequence != nullptr) {
-    panel_timeline->paste(false);
+    QDockWidget* focused_panel = get_focused_panel();
+    if (focused_panel == panel_effect_controls && panel_effect_controls->keyframe_focus()) {
+      panel_effect_controls->paste_keyframes();
+    } else if (focused_panel == panel_graph_editor) {
+      panel_graph_editor->paste_keyframes();
+    } else {
+      panel_timeline->paste(false);
+    }
   }
 }
 
 void OliveGlobal::paste_insert() {
   if (olive::ActiveSequence != nullptr) {
-    panel_timeline->paste(true);
+    QDockWidget* focused_panel = get_focused_panel();
+    if (focused_panel == panel_effect_controls && panel_effect_controls->keyframe_focus()) {
+      panel_effect_controls->paste_keyframes();
+    } else if (focused_panel == panel_graph_editor) {
+      panel_graph_editor->paste_keyframes();
+    } else {
+      panel_timeline->paste(true);
+    }
   }
 }
 

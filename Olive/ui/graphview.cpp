@@ -29,12 +29,14 @@
 #include <QtMath>
 #include <QHash>
 #include <QSignalBlocker>
+#include <QMutexLocker>
 #include <algorithm>
 #include <cfloat>
 #include <cstring>
 #include <cmath>
 
 #include "global/config.h"
+#include "global/math.h"
 #include "panels/panels.h"
 #include "panels/timeline.h"
 #include "panels/viewer.h"
@@ -44,6 +46,7 @@
 #include "undo/undostack.h"
 #include "effects/effect.h"
 #include "timeline/clip.h"
+#include "rendering/renderfunctions.h"
 #include "ui/menu.h"
 #include "ui/smoothmotion.h"
 #include "ui/styling.h"
@@ -207,8 +210,10 @@ GraphView::GraphView(QWidget* parent) :
   click_add_field(nullptr),
   click_add_field_index(-1),
   click_add_key(-1),
-  click_add_type(EFFECT_KEYFRAME_LINEAR),
+    click_add_type(EFFECT_KEYFRAME_LINEAR),
+  click_add_easing(KEYFRAME_EASING_LINEAR),
   mouse_inside_(false),
+
   hovered_key_field_(-1),
   hovered_key_index_(-1),
   hovered_handle_type_(kBezierHandleNone),
@@ -272,16 +277,29 @@ void GraphView::show_context_menu(const QPoint& pos) {
   ease_in->setData(KEYFRAME_EASING_IN);
   QAction* ease_out = easing_menu->addAction(tr("Ease Out (leave slowly)"));
   ease_out->setData(KEYFRAME_EASING_OUT);
+  QAction* elastic = easing_menu->addAction(tr("Elastic"));
+  elastic->setData(KEYFRAME_EASING_ELASTIC);
+  QAction* bounce = easing_menu->addAction(tr("Bounce"));
+  bounce->setData(KEYFRAME_EASING_BOUNCE);
+  QAction* random = easing_menu->addAction(tr("Random"));
+  random->setData(KEYFRAME_EASING_RANDOM);
+  QAction* step = easing_menu->addAction(tr("Step"));
+  step->setData(KEYFRAME_EASING_STEP);
 
   const bool has_selection = (row != nullptr && !selected_keys.isEmpty());
   ease_both->setEnabled(has_selection);
   sharp_both->setEnabled(has_selection);
   ease_in->setEnabled(has_selection);
   ease_out->setEnabled(has_selection);
+  elastic->setEnabled(has_selection);
+  bounce->setEnabled(has_selection);
+  random->setEnabled(has_selection);
+  step->setEnabled(has_selection);
 
   // Connected per action: a QMenu::triggered() connection would also fire for actions added to a
   // submenu, applying the preset twice
-  const QVector<QAction*> easing_actions = {ease_both, sharp_both, ease_in, ease_out};
+  const QVector<QAction*> easing_actions = {ease_both, sharp_both, ease_in, ease_out,
+                                             elastic, bounce, random, step};
   for (int i=0;i<easing_actions.size();i++) {
     QAction* action = easing_actions.at(i);
     connect(action, &QAction::triggered, this, [this, action]() {
@@ -648,6 +666,13 @@ quint64 GraphView::compute_cache_signature() const {
           mix(quint64(key.time));
           mix_double(key.data.toDouble());
           mix(quint64(key.type));
+          mix(quint64(key.easing));
+          mix_double(key.easing_strength);
+          mix(quint64(key.easing_count));
+          mix(quint64(key.easing_seed));
+          mix(quint64(key.easing_step_size));
+          mix_double(key.easing_amplitude);
+          mix_double(key.easing_decay);
           mix_double(key.pre_handle_x);
           mix_double(key.pre_handle_y);
           mix_double(key.post_handle_x);
@@ -667,8 +692,11 @@ void GraphView::ensure_cache() {
     return;
   }
   const quint64 signature = compute_cache_signature();
+  const qreal dpr = devicePixelRatioF() > 0.0 ? devicePixelRatioF() : 1.0;
+  const QSize cache_size(qMax(1, qCeil(width() * dpr)), qMax(1, qCeil(height() * dpr)));
   if (cache_valid_ && signature == cache_signature_
-      && !cache_pixmap_.isNull() && cache_pixmap_.size() == size()) {
+      && !cache_pixmap_.isNull() && cache_pixmap_.size() == cache_size
+      && qFuzzyCompare(cache_pixmap_.devicePixelRatio(), dpr)) {
     return;
   }
   cache_signature_ = signature;
@@ -858,7 +886,10 @@ void GraphView::build_cache() {
     return;
   }
 
-  cache_pixmap_ = QPixmap(width(), height());
+  const qreal dpr = devicePixelRatioF() > 0.0 ? devicePixelRatioF() : 1.0;
+  const QSize cache_size(qMax(1, qCeil(width() * dpr)), qMax(1, qCeil(height() * dpr)));
+  cache_pixmap_ = QPixmap(cache_size);
+  cache_pixmap_.setDevicePixelRatio(dpr);
   cache_pixmap_.fill(theme.field);
   cached_keys_.clear();
   cached_segments_.clear();
@@ -907,6 +938,7 @@ void GraphView::build_cache() {
       CachedSegment segment;
       segment.field_index = i;
       segment.add_type = field->keyframes.at(first_index).type;
+      segment.add_easing = field->keyframes.at(first_index).easing;
       segment.path = extension;
       segment.bounds = extension.controlPointRect().adjusted(-tolerance, -tolerance, tolerance, tolerance);
       cached_segments_.append(segment);
@@ -927,6 +959,24 @@ void GraphView::build_cache() {
       if (last_key.type == EFFECT_KEYFRAME_HOLD) {
         segment_path.lineTo(p1.x(), p0.y());
         segment_path.lineTo(p1);
+      } else if (last_key.easing == KEYFRAME_EASING_ELASTIC
+                 || last_key.easing == KEYFRAME_EASING_BOUNCE
+                 || last_key.easing == KEYFRAME_EASING_RANDOM
+                 || last_key.easing == KEYFRAME_EASING_STEP) {
+        const int samples = 64;
+        for (int sample = 1; sample <= samples; sample++) {
+          const double progress = double(sample) / double(samples);
+          const double eased = evaluate_keyframe_easing(last_key.easing, progress,
+                                                         last_key.time, key.time,
+                                                         last_key.easing_strength,
+                                                         last_key.easing_count,
+                                                         last_key.easing_seed,
+                                                         last_key.easing_step_size,
+                                                         last_key.easing_amplitude,
+                                                         last_key.easing_decay);
+          const double value = double_lerp(last_key.data.toDouble(), key.data.toDouble(), eased);
+          segment_path.lineTo(p0.x() + (p1.x() - p0.x()) * progress, screen_y_value(value));
+        }
       } else if (last_key.type == EFFECT_KEYFRAME_BEZIER || key.type == EFFECT_KEYFRAME_BEZIER) {
         if (last_key.type == EFFECT_KEYFRAME_BEZIER && key.type == EFFECT_KEYFRAME_BEZIER) {
           const double last_post = field->GetValidKeyframeHandlePosition(prev_index, true);
@@ -948,6 +998,7 @@ void GraphView::build_cache() {
       CachedSegment segment;
       segment.field_index = i;
       segment.add_type = last_key.type;
+      segment.add_easing = last_key.easing;
       segment.path = segment_path;
       segment.bounds = segment_path.controlPointRect().adjusted(-tolerance, -tolerance, tolerance, tolerance);
       cached_segments_.append(segment);
@@ -965,6 +1016,7 @@ void GraphView::build_cache() {
       CachedSegment segment;
       segment.field_index = i;
       segment.add_type = field->keyframes.at(last_index).type;
+      segment.add_easing = field->keyframes.at(last_index).easing;
       segment.path = extension;
       segment.bounds = extension.controlPointRect().adjusted(-tolerance, -tolerance, tolerance, tolerance);
       cached_segments_.append(segment);
@@ -1357,6 +1409,7 @@ void GraphView::update_hover(const QPoint& pos) {
       click_add = true;
       click_add_field = row->Field(segment.field_index);
       click_add_type = segment.add_type;
+      click_add_easing = segment.add_easing;
       setCursor(Qt::CrossCursor);
       return;
     }
@@ -1409,6 +1462,7 @@ void GraphView::mousePressEvent(QMouseEvent* event) {
       key.time = get_value_x(event->pos().x());
       key.data = get_value_y(event->pos().y());
       key.type = click_add_type;
+      key.easing = click_add_easing;
       click_add_field_index = field_index;
       click_add_key = click_add_field->keyframes.size();
       click_add_field->keyframes.append(key);
@@ -1981,6 +2035,7 @@ void GraphView::set_selected_keyframe_type(int type) {
       }
       EffectKeyframe& key = field->keyframes[key_index];
       ca->append(new SetInt(&key.type, type));
+      ca->append(new SetInt(&key.easing, KEYFRAME_EASING_LINEAR));
     }
     if (ca->hasActions()) {
       olive::UndoStack.push(ca);
@@ -2009,6 +2064,112 @@ void GraphView::apply_easing(int easing) {
 
   apply_keyframe_easing(fields, selected_keys, static_cast<KeyframeEasing>(easing));
   update();
+  selection_update();
+}
+
+bool GraphView::selected_easing_settings(int& easing, double& strength, int& count,
+                                         int& seed, int& step_size, double& amplitude,
+                                         double& decay) const {
+  if (row == nullptr || selected_keys.size() != 1 || selected_keys_fields.size() != 1) {
+    return false;
+  }
+
+  const int field_index = selected_keys_fields.first();
+  const int key_index = selected_keys.first();
+  if (field_index < 0 || field_index >= row->FieldCount()) {
+    return false;
+  }
+
+  EffectField* field = row->Field(field_index);
+  if (field == nullptr || key_index < 0 || key_index >= field->keyframes.size()) {
+    return false;
+  }
+
+  const EffectKeyframe& key = field->keyframes.at(key_index);
+  easing = key.easing;
+  strength = key.easing_strength;
+  count = key.easing_count;
+  seed = key.easing_seed;
+  step_size = key.easing_step_size;
+  amplitude = key.easing_amplitude;
+  decay = key.easing_decay;
+  return true;
+}
+
+void GraphView::set_selected_easing_parameter(int parameter, double value) {
+  if (row == nullptr || selected_keys.size() != 1 || selected_keys_fields.size() != 1
+      || !qIsFinite(value)) {
+    return;
+  }
+
+  const int field_index = selected_keys_fields.first();
+  const int key_index = selected_keys.first();
+  if (field_index < 0 || field_index >= row->FieldCount()) {
+    return;
+  }
+
+  EffectField* field = row->Field(field_index);
+  if (field == nullptr || key_index < 0 || key_index >= field->keyframes.size()) {
+    return;
+  }
+
+  EffectKeyframe& key = field->keyframes[key_index];
+  ComboAction* action = new ComboAction();
+  switch (parameter) {
+  case 0: {
+    const double strength = qBound(0.0, value, 2.0);
+    if (!qFuzzyCompare(key.easing_strength + 1.0, strength + 1.0)) {
+      action->append(new SetDouble(&key.easing_strength, key.easing_strength, strength));
+    }
+    break;
+  }
+  case 1: {
+    const int count = qBound(1, qRound(value), 32);
+    if (key.easing_count != count) {
+      action->append(new SetInt(&key.easing_count, count));
+    }
+    break;
+  }
+  case 2: {
+    const int seed = qBound(0, qRound(value), 9999);
+    if (key.easing_seed != seed) {
+      action->append(new SetInt(&key.easing_seed, seed));
+    }
+    break;
+  }
+  case 3: {
+    const int step_size = qBound(2, qRound(value), 64);
+    if (key.easing_step_size != step_size) {
+      action->append(new SetInt(&key.easing_step_size, step_size));
+    }
+    break;
+  }
+  case 4: {
+    const double amplitude = qBound(0.0, value, 2.0);
+    if (!qFuzzyCompare(key.easing_amplitude + 1.0, amplitude + 1.0)) {
+      action->append(new SetDouble(&key.easing_amplitude, key.easing_amplitude, amplitude));
+    }
+    break;
+  }
+  case 5: {
+    const double decay = qBound(0.0, value, 1.0);
+    if (!qFuzzyCompare(key.easing_decay + 1.0, decay + 1.0)) {
+      action->append(new SetDouble(&key.easing_decay, key.easing_decay, decay));
+    }
+    break;
+  }
+  default:
+    delete action;
+    return;
+  }
+
+  if (action->hasActions()) {
+    olive::UndoStack.push(action);
+    update_effect_ui();
+    update();
+  } else {
+    delete action;
+  }
 }
 
 void GraphView::set_field_visibility(int field, bool b) {
@@ -2032,6 +2193,150 @@ void GraphView::set_field_visibility(int field, bool b) {
     }
   }
   update();
+}
+
+void GraphView::copy_selected_keys(bool cut) {
+  keyframe_clipboard().clear();
+  if (row == nullptr || selected_keys.isEmpty()
+      || selected_keys.size() != selected_keys_fields.size()) {
+    return;
+  }
+
+  Effect* effect = row->GetParentEffect();
+  Clip* clip = effect != nullptr ? effect->parent_clip : nullptr;
+  if (effect == nullptr || clip == nullptr) return;
+
+  int row_index = -1;
+  for (int i = 0; i < effect->row_count(); ++i) {
+    if (effect->row(i) == row) {
+      row_index = i;
+      break;
+    }
+  }
+  if (row_index < 0) return;
+
+  long earliest_timeline_time = LONG_MAX;
+  for (int i = 0; i < selected_keys.size(); ++i) {
+    const int field_index = selected_keys_fields.at(i);
+    const int key_index = selected_keys.at(i);
+    if (field_index < 0 || field_index >= row->FieldCount()) continue;
+    EffectField* field = row->Field(field_index);
+    if (field == nullptr) continue;
+
+    QMutexLocker locker(&field->value_mutex_);
+    if (key_index < 0 || key_index >= field->keyframes.size()) continue;
+    const long timeline_time = clip->timeline_in()
+        + field->keyframes.at(key_index).time - clip->clip_in();
+    earliest_timeline_time = qMin(earliest_timeline_time, timeline_time);
+  }
+  if (earliest_timeline_time == LONG_MAX) return;
+
+  for (int i = 0; i < selected_keys.size(); ++i) {
+    const int field_index = selected_keys_fields.at(i);
+    const int key_index = selected_keys.at(i);
+    if (field_index < 0 || field_index >= row->FieldCount()) continue;
+    EffectField* field = row->Field(field_index);
+    if (field == nullptr) continue;
+
+    KeyframeClipboardItem item;
+    item.effect_meta = effect->meta;
+    item.row_index = row_index;
+    item.field_index = field_index;
+    {
+      QMutexLocker locker(&field->value_mutex_);
+      if (key_index < 0 || key_index >= field->keyframes.size()) continue;
+      const long timeline_time = clip->timeline_in()
+          + field->keyframes.at(key_index).time - clip->clip_in();
+      item.relative_timeline_time = timeline_time - earliest_timeline_time;
+      item.sequence_frame_rate = clip->sequence->frame_rate;
+      item.key = field->keyframes.at(key_index);
+    }
+    keyframe_clipboard().append(item);
+  }
+
+  if (cut && !keyframe_clipboard().isEmpty()) {
+    delete_selected_keys();
+  }
+}
+
+void GraphView::paste_keyframes() {
+  if (keyframe_clipboard().isEmpty() || row == nullptr
+      || olive::ActiveSequence == nullptr) {
+    return;
+  }
+
+  Effect* effect = row->GetParentEffect();
+  Clip* clip = effect != nullptr ? effect->parent_clip : nullptr;
+  if (effect == nullptr || clip == nullptr) return;
+
+  int row_index = -1;
+  for (int i = 0; i < effect->row_count(); ++i) {
+    if (effect->row(i) == row) {
+      row_index = i;
+      break;
+    }
+  }
+  if (row_index < 0) return;
+
+  ComboAction* ca = new ComboAction();
+  QHash<EffectField*, int> pending_insertions;
+  bool keyframing_enabled = row->IsKeyframing();
+  bool added = false;
+  const long paste_timeline_frame = olive::ActiveSequence->playhead;
+
+  for (int i = 0; i < keyframe_clipboard().size(); ++i) {
+    const KeyframeClipboardItem& item = keyframe_clipboard().at(i);
+    if (item.effect_meta != effect->meta || item.row_index != row_index
+        || item.field_index < 0 || item.field_index >= row->FieldCount()) {
+      continue;
+    }
+
+    EffectField* field = row->Field(item.field_index);
+    if (field == nullptr || !field->IsEnabled()) continue;
+
+    const double frame_scale = clip->sequence->frame_rate / item.sequence_frame_rate;
+    const long relative_time = qRound64(item.relative_timeline_time * frame_scale);
+    const long target_time = clip->clip_in() + paste_timeline_frame
+        + relative_time - clip->timeline_in();
+    int existing = -1;
+    int field_size = 0;
+    {
+      QMutexLocker locker(&field->value_mutex_);
+      field_size = field->keyframes.size();
+      for (int k = 0; k < field_size; ++k) {
+        if (field->keyframes.at(k).time == target_time) {
+          existing = k;
+          break;
+        }
+      }
+    }
+
+    EffectKeyframe key = item.key;
+    key.time = target_time;
+    key.pre_handle_x *= frame_scale;
+    key.post_handle_x *= frame_scale;
+    if (existing >= 0) {
+      ca->append(new SetEffectKeyframe(field, existing, key));
+    } else {
+      const int insert_index = field_size + pending_insertions.value(field, 0);
+      pending_insertions[field] = pending_insertions.value(field, 0) + 1;
+      ca->append(new KeyframeInsert(field, insert_index, key));
+    }
+
+    if (!keyframing_enabled) {
+      ca->append(new SetIsKeyframing(row, true));
+      keyframing_enabled = true;
+    }
+    added = true;
+  }
+
+  if (added && ca->hasActions()) {
+    olive::UndoStack.push(ca);
+    update_effect_ui();
+    selection_update();
+  } else {
+    delete ca;
+  }
 }
 
 void GraphView::delete_selected_keys() {

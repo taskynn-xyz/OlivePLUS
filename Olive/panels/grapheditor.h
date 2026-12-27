@@ -25,6 +25,8 @@
 #include <QHBoxLayout>
 #include <QLabel>
 
+class QComboBox;
+
 #include "ui/panel.h"
 #include "ui/graphview.h"
 #include "ui/timelineheader.h"
@@ -44,6 +46,8 @@ public:
   bool view_is_focused();
   bool view_is_under_mouse();
   void delete_selected_keys();
+  void copy_selected_keys(bool cut);
+  void paste_keyframes();
   void select_all();
   void zoom_in();
   void zoom_out();
@@ -67,7 +71,21 @@ private:
   QPushButton* linear_button;
   QPushButton* bezier_button;
   QPushButton* hold_button;
-  QPushButton* ease_button;
+  QLabel* easing_label;
+  QComboBox* easing_combobox;
+  QWidget* easing_settings_widget_;
+  QWidget* easing_strength_widget_;
+  QWidget* easing_count_widget_;
+  QWidget* easing_seed_widget_;
+  QWidget* easing_steps_widget_;
+  QWidget* easing_amplitude_widget_;
+  QWidget* easing_decay_widget_;
+  LabelSlider* easing_strength_slider_;
+  LabelSlider* easing_count_slider_;
+  LabelSlider* easing_seed_slider_;
+  LabelSlider* easing_steps_slider_;
+  LabelSlider* easing_amplitude_slider_;
+  LabelSlider* easing_decay_slider_;
   QPushButton* fit_all_button;
   QPushButton* fit_selection_button;
   QPushButton* reset_view_button;
@@ -75,6 +93,8 @@ private slots:
   void set_key_button_enabled(bool e, int type);
   void set_keyframe_type();
   void apply_easing();
+  void update_easing_controls();
+  void set_easing_parameter(double value);
   void set_field_visibility(bool b);
   void update_stats();
   void fit_all();

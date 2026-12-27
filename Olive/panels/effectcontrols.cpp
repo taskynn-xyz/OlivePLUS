@@ -99,7 +99,9 @@ EffectControls::~EffectControls()
 }
 
 bool EffectControls::keyframe_focus() {
-  return headers->hasFocus() || keyframeView->hasFocus();
+  return headers->hasFocus() || keyframeView->hasFocus()
+      || (olive::CurrentConfig.hover_focus
+          && (headers->underMouse() || keyframeView->underMouse()));
 }
 
 void EffectControls::set_zoom(bool in) {
@@ -161,6 +163,14 @@ void EffectControls::update_keyframes() {
 
 void EffectControls::delete_selected_keyframes() {
   keyframeView->delete_selected_keyframes();
+}
+
+void EffectControls::copy_selected_keyframes(bool cut) {
+  keyframeView->copy_selected_keyframes(cut);
+}
+
+void EffectControls::paste_keyframes() {
+  keyframeView->paste_keyframes();
 }
 
 void EffectControls::copy(bool del) {

@@ -32,6 +32,9 @@
 
 class EffectRow;
 class ComboAction;
+class TimelineWidget;
+class KeyframeView;
+class GraphView;
 
 /**
  * @brief The EffectField class
@@ -431,6 +434,11 @@ private:
   friend class KeyframeDataChange;
   friend class KeyframeAdd;
   friend class KeyframeDelete;
+  friend class KeyframeInsert;
+  friend class SetEffectKeyframe;
+  friend class TimelineWidget;
+  friend class KeyframeView;
+  friend class GraphView;
   friend class SetQVariant;
 
   /**

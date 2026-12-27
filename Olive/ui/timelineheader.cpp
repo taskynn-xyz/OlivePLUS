@@ -436,10 +436,13 @@ void TimelineHeader::draw_ruler_cache() {
     return;
   }
 
-  QPixmap cache(size());
+  const qreal dpr = devicePixelRatioF() > 0.0 ? devicePixelRatioF() : 1.0;
+  const QSize cache_size(qMax(1, qCeil(width() * dpr)), qMax(1, qCeil(height() * dpr)));
+  QPixmap cache(cache_size);
   if (cache.isNull()) {
     return;
   }
+  cache.setDevicePixelRatio(dpr);
   const olive::styling::Theme theme = olive::styling::CurrentTheme();
   cache.fill(theme.field);
 
@@ -534,8 +537,11 @@ void TimelineHeader::paintEvent(QPaintEvent*) {
   }
 
   const quint64 signature = compute_ruler_signature();
+  const qreal dpr = devicePixelRatioF() > 0.0 ? devicePixelRatioF() : 1.0;
+  const QSize cache_size(qMax(1, qCeil(width() * dpr)), qMax(1, qCeil(height() * dpr)));
   if (!ruler_cache_valid_ || ruler_signature_ != signature
-      || ruler_cache_.isNull() || ruler_cache_.size() != size()) {
+      || ruler_cache_.isNull() || ruler_cache_.size() != cache_size
+      || !qFuzzyCompare(ruler_cache_.devicePixelRatio(), dpr)) {
     draw_ruler_cache();
     ruler_signature_ = signature;
     ruler_cache_valid_ = !ruler_cache_.isNull();

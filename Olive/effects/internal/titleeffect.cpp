@@ -214,10 +214,18 @@ void TitleEffect::redraw(double timecode) {
 
   img.fill(Qt::transparent);
 
+  RenderTitlePath(combined, timecode, offset);
+}
+
+void TitleEffect::RenderTitlePath(const QPainterPath& path, double timecode, const QPoint& offset) {
   TextViewStyle style;
   BuildStyle(timecode, style);
-  olive::text::RenderStyledPath(img, combined, color_field->GetColorAt(timecode), offset,
+  olive::text::RenderStyledPath(img, path, color_field->GetColorAt(timecode), offset,
                                 img.rect(), style);
+}
+
+QColor TitleEffect::TitleColor(double timecode) {
+  return color_field->GetColorAt(timecode);
 }
 
 void TitleEffect::PrepareDocument(QTextDocument& doc, double timecode) {

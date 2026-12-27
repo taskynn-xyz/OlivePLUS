@@ -2,10 +2,26 @@
 #define THREEDTRANSFORMEFFECT_H
 
 #include <QVector3D>
-#include <QVector4D>
 
 #include "effects/effect.h"
 #include "motionblur.h"
+
+class CameraEffect;
+
+/**
+ * @brief Scene matrix and camera needed to project a point through the 3D Transform
+ *
+ * Extruded Text reads this from the clip's 3D Transform so its real 3D mesh follows the same
+ * Position, Rotation, Scale, Anchor Point, Perspective, parent chain and camera as a clip quad.
+ * Local coordinates are in sequence pixels with the origin at the clip's centre, Z positive
+ * towards the viewer.
+ */
+struct ThreeDMeshProjection {
+  double scene[16];
+  CameraEffect* camera;
+  double camera_timecode;
+  double own_camera_distance;
+};
 
 /**
  * @brief A perspective (3D) transform for clips
@@ -16,12 +32,10 @@
  * corner is transformed and perspective-divided, and its texture coordinate carries the perspective
  * weight (GLTextureCoords::texture*Q) so the image is interpolated correctly across the quad.
  *
- * Motion blur uses the same pass as the default Transform effect (effects/motionblur/). The pass
- * blurs the clip's source texture before the transform is applied, and works from affine motion
- * samples; a perspective projection is not affine, so each sample is approximated by the least
- * squares affine fit of that sample's projected quad. That is exact for translation, scale and Z
- * rotation, and a good approximation for X/Y rotation (which is what produces the nice smear
- * during a card flip).
+ * Motion blur runs as a post-transform pass on the transformed result in sequence space. Each
+ * shutter sample has a projective homography (screen -> current transformed image), so the blur
+ * follows the whole 3D motion, including rotation and perspective, instead of smearing the clip's
+ * source plane before the transform.
  */
 class ThreeDTransformEffect : public Effect {
   Q_OBJECT
@@ -29,6 +43,23 @@ public:
   ThreeDTransformEffect(Clip* c, const EffectMeta* em);
 
   void process_coords(double timecode, GLTextureCoords& coords, int data) override;
+
+  /**
+   * @brief Build the scene matrix and camera for a given clip time
+   *
+   * Returns FALSE if there is no clip to build a transform for.
+   */
+  bool BuildMeshProjection(double timecode, ThreeDMeshProjection* out);
+
+  /**
+   * @brief Project a point in local clip space (origin at the clip centre, Z towards the viewer)
+   *
+   * Writes screen coordinates in sequence pixels with the origin at the sequence centre and the
+   * perspective weight in out_w. The weight is positive and larger when the point is closer.
+   */
+  static void ProjectMeshPoint(const ThreeDMeshProjection& projection,
+                               double x, double y, double z,
+                               double* out_x, double* out_y, double* out_w);
 
   // parenting: this clip's own scene-space transform, without any projection baked in
   bool GetTransformMatrix(double timecode, double* matrix) override;
@@ -50,14 +81,22 @@ private:
                double vertex_x[4], double vertex_y[4], double perspective[4]);
 
   /**
-   * @brief Affine approximation of the projection at a given time
+   * @brief Project the media's four corners to a 3x3 screen homography
    *
-   * Least squares fit of the projected quad, expressed as the MotionBlurPose the motion blur pass
-   * expects (screen = T + L * media pixel).
+   * Maps media texture coordinates (0..1) to normalized sequence coordinates (0..1). Returns false
+   * when the quad is edge-on to the camera and cannot be inverted.
    */
-  MotionBlurPose pose_at(double timecode, double media_w, double media_h);
+  bool ProjectiveMatrix(double timecode, double media_w, double media_h, double out_matrix[9]);
 
   void UpdateMotionBlur(double timecode);
+
+  /**
+   * @brief True when this clip also carries an enabled Extruded Text generator
+   *
+   * That generator builds a true 3D mesh and projects it with this effect's controls itself.
+   * The clip quad must then stay flat, otherwise the projected image gets transformed twice.
+   */
+  bool HasExtrudedTextSibling() const;
 
   DoubleField* position_x;
   DoubleField* position_y;
@@ -79,8 +118,9 @@ private:
   DoubleField* shutter_phase;
   DoubleField* shutter_samples;
 
-  QVector<QVector4D> blur_matrices_;
-  QVector<QVector3D> blur_offsets_;
+  QVector<QVector3D> blur_row0_;
+  QVector<QVector3D> blur_row1_;
+  QVector<QVector3D> blur_row2_;
 };
 
 #endif // THREEDTRANSFORMEFFECT_H

@@ -123,6 +123,20 @@ QVariant EffectField::GetValueAt(double timecode)
           // Hold keyframes will always return the previous keyframe with no interpolation
           value = before_dbl;
 
+        } else if (before_key.easing == KEYFRAME_EASING_ELASTIC
+                   || before_key.easing == KEYFRAME_EASING_BOUNCE
+                   || before_key.easing == KEYFRAME_EASING_RANDOM
+                   || before_key.easing == KEYFRAME_EASING_STEP) {
+          const double eased = evaluate_keyframe_easing(before_key.easing, progress,
+                                                         before_key.time, after_key.time,
+                                                         before_key.easing_strength,
+                                                         before_key.easing_count,
+                                                         before_key.easing_seed,
+                                                         before_key.easing_step_size,
+                                                         before_key.easing_amplitude,
+                                                         before_key.easing_decay);
+          value = double_lerp(before_dbl, after_dbl, eased);
+
         } else if (before_key.type == EFFECT_KEYFRAME_BEZIER || after_key.type == EFFECT_KEYFRAME_BEZIER) {
 
           // bezier interpolation
@@ -182,9 +196,31 @@ QVariant EffectField::GetValueAt(double timecode)
       if (before_keyframe == after_keyframe) {
         value = keyframes.at(before_keyframe).data.value<QColor>();
       } else {
-        QColor before_data = keyframes.at(before_keyframe).data.value<QColor>();
-        QColor after_data = keyframes.at(after_keyframe).data.value<QColor>();
-        value = QColor(lerp(before_data.red(), after_data.red(), progress), lerp(before_data.green(), after_data.green(), progress), lerp(before_data.blue(), after_data.blue(), progress));
+        const EffectKeyframe& before_key = keyframes.at(before_keyframe);
+        const EffectKeyframe& after_key = keyframes.at(after_keyframe);
+        QColor before_data = before_key.data.value<QColor>();
+        QColor after_data = after_key.data.value<QColor>();
+        if (before_key.type == EFFECT_KEYFRAME_HOLD) {
+          value = before_data;
+        } else {
+          double eased_progress = progress;
+          if (before_key.easing == KEYFRAME_EASING_ELASTIC
+              || before_key.easing == KEYFRAME_EASING_BOUNCE
+              || before_key.easing == KEYFRAME_EASING_RANDOM
+              || before_key.easing == KEYFRAME_EASING_STEP) {
+            eased_progress = evaluate_keyframe_easing(before_key.easing, progress,
+                                                        before_key.time, after_key.time,
+                                                        before_key.easing_strength,
+                                                        before_key.easing_count,
+                                                        before_key.easing_seed,
+                                                        before_key.easing_step_size,
+                                                         before_key.easing_amplitude,
+                                                         before_key.easing_decay);
+          }
+          value = QColor(lerp(before_data.red(), after_data.red(), eased_progress),
+                         lerp(before_data.green(), after_data.green(), eased_progress),
+                         lerp(before_data.blue(), after_data.blue(), eased_progress));
+        }
       }
       persistent_data_ = value;
       break;

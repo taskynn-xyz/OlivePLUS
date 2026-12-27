@@ -755,6 +755,15 @@ QString olive::styling::GetStyleSheet(const Theme& t)
     "  max-height: 20px; border-radius: 4px; }"
     ).arg(hex(t.surface), hex(t.border), hex(t.hover), hex(t.text), hex(t.disabled_text));
 
+  // --- OFX performance warning --------------------------------------------
+  const QColor ofx_warning_color = t.dark ? QColor(245, 179, 66) : QColor(154, 85, 0);
+  const QColor ofx_warning_bg = mix(t.surface, ofx_warning_color, 0.12);
+  const QColor ofx_warning_border = mix(t.border, ofx_warning_color, 0.55);
+  sheet += QString(
+    "QLabel#ofxWarningLabel { color: %1; background: %2; border: 1px solid %3;"
+    "  border-radius: 5px; padding: 4px 6px; }"
+    ).arg(hex(ofx_warning_color), hex(ofx_warning_bg), hex(ofx_warning_border));
+
   // --- settings dialog sidebar --------------------------------------------
   sheet += QString(
     "QLabel#settingsNavTitle { color: %2; font-weight: 600; padding: 4px 6px; }"

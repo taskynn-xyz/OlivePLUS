@@ -726,6 +726,46 @@ bool Clip::Retrieve()
   return ret;
 }
 
+bool Clip::ReadSourceFrameAt(long playhead, std::vector<unsigned char>& rgba_topdown,
+                             int& width, int& height) {
+  if (!UsesCacher() || media() == nullptr || media()->get_type() != MEDIA_TYPE_FOOTAGE
+      || media_stream() == nullptr) {
+    return false;
+  }
+
+  QMutexLocker locker(&source_frame_lock_);
+  QVector<Clip*> nests;
+  cacher.Cache(playhead, false, nests, 1);
+  AVFrame* frame = cacher.Retrieve();
+  if (frame == nullptr) {
+    return false;
+  }
+
+  cacher.queue()->lock();
+  if (!cacher.queue()->contains(frame) || frame->data[0] == nullptr) {
+    cacher.queue()->unlock();
+    return false;
+  }
+
+  const int w = (frame->width > 0) ? frame->width : media_width();
+  const int h = (frame->height > 0) ? frame->height : media_height();
+  const int stride = frame->linesize[0];
+  if (w <= 0 || h <= 0 || stride < w * 4) {
+    cacher.queue()->unlock();
+    return false;
+  }
+
+  rgba_topdown.resize(size_t(w) * size_t(h) * 4);
+  for (int y = 0; y < h; y++) {
+    memcpy(rgba_topdown.data() + size_t(y) * size_t(w) * 4,
+           frame->data[0] + size_t(y) * size_t(stride), size_t(w) * 4);
+  }
+  cacher.queue()->unlock();
+  width = w;
+  height = h;
+  return true;
+}
+
 bool Clip::UsesCacher()
 {
   return track() >= 0 || (media() != nullptr && media()->get_type() == MEDIA_TYPE_FOOTAGE);

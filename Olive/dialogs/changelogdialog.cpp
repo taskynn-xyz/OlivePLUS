@@ -10,6 +10,7 @@
 #include <QTextStream>
 
 #include "global/global.h"
+#include "global/version.h"
 
 namespace {
 
@@ -24,44 +25,73 @@ QString read_resource(const QString& path) {
   return stream.readAll();
 }
 
+/// Return a standalone HTML document containing only the current release notes.
+QString whats_new_html(const QString& full_html) {
+  const QString start_marker = QStringLiteral("<!-- whats-new-start -->");
+  const QString end_marker = QStringLiteral("<!-- whats-new-end -->");
+  const int start = full_html.indexOf(start_marker);
+  const int end = full_html.indexOf(end_marker);
+  if (start < 0 || end <= start) return QString();
+
+  QString style;
+  const int style_start = full_html.indexOf(QStringLiteral("<style"));
+  const int style_end = full_html.indexOf(QStringLiteral("</style>"), style_start);
+  if (style_start >= 0 && style_end > style_start) {
+    style = full_html.mid(style_start, style_end + int(QStringLiteral("</style>").size()) - style_start);
+  }
+
+  const QString section = full_html.mid(start + start_marker.size(), end - start - start_marker.size());
+  return QStringLiteral("<html><head>%1</head><body>%2</body></html>").arg(style, section);
 }
 
-ChangelogDialog::ChangelogDialog(QWidget *parent) :
+}
+
+ChangelogDialog::ChangelogDialog(QWidget *parent, bool whats_new_only) :
   QDialog(parent)
 {
-  setWindowTitle(QString("%1 - Changelog").arg(olive::AppName));
-  resize(820, 640);
+  setWindowTitle(whats_new_only
+                 ? QString("What's New in %1 %2").arg(olive::AppName, QStringLiteral(OLIVEPLUS_VERSION))
+                 : QString("%1 - Changelog").arg(olive::AppName));
+  resize(whats_new_only ? 680 : 820, whats_new_only ? 560 : 640);
 
   QVBoxLayout* layout = new QVBoxLayout(this);
 
-  QTabWidget* tabs = new QTabWidget(this);
-
-  // Tab 1: the readable changelog (rich text)
-  QTextBrowser* changelog = new QTextBrowser(tabs);
+  const QString changelog_html = read_resource(":/changelog/changelog.html");
+  QTextBrowser* changelog = new QTextBrowser(this);
   changelog->setOpenExternalLinks(true);
 
-  const QString changelog_html = read_resource(":/changelog/changelog.html");
-  if (changelog_html.isEmpty()) {
-    changelog->setPlainText(tr("The changelog could not be loaded."));
+  if (whats_new_only) {
+    const QString release_html = changelog_html.isEmpty() ? QString() : whats_new_html(changelog_html);
+    if (release_html.isEmpty()) {
+      changelog->setPlainText(tr("The release notes could not be loaded."));
+    } else {
+      changelog->setHtml(release_html);
+    }
+    layout->addWidget(changelog, 1);
   } else {
-    changelog->setHtml(changelog_html);
+    QTabWidget* tabs = new QTabWidget(this);
+    if (changelog_html.isEmpty()) {
+      changelog->setPlainText(tr("The changelog could not be loaded."));
+    } else {
+      changelog->setHtml(changelog_html);
+    }
+    changelog->setParent(tabs);
+    tabs->addTab(changelog, tr("Changelog"));
+
+    // Tab 2: the raw build notes the changelog is summarised from
+    QTextBrowser* notes = new QTextBrowser(tabs);
+    notes->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    notes->setLineWrapMode(QTextEdit::NoWrap);
+
+    const QString build_notes = read_resource(":/changelog/buildnotes.txt");
+    if (build_notes.isEmpty()) {
+      notes->setPlainText(tr("The build notes could not be loaded."));
+    } else {
+      notes->setPlainText(build_notes);
+    }
+    tabs->addTab(notes, tr("Build Notes"));
+    layout->addWidget(tabs, 1);
   }
-  tabs->addTab(changelog, tr("Changelog"));
-
-  // Tab 2: the raw build notes the changelog is summarised from
-  QTextBrowser* notes = new QTextBrowser(tabs);
-  notes->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-  notes->setLineWrapMode(QTextEdit::NoWrap);
-
-  const QString build_notes = read_resource(":/changelog/buildnotes.txt");
-  if (build_notes.isEmpty()) {
-    notes->setPlainText(tr("The build notes could not be loaded."));
-  } else {
-    notes->setPlainText(build_notes);
-  }
-  tabs->addTab(notes, tr("Build Notes"));
-
-  layout->addWidget(tabs);
 
   QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
   layout->addWidget(buttons);

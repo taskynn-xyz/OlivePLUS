@@ -21,10 +21,19 @@
 #include "ofxeffect.h"
 
 #include <QColor>
+#include <QCoreApplication>
 #include <QDebug>
+#include <QImage>
+#include <QMetaObject>
 #include <QOpenGLContext>
+#include <QPointer>
+#include <QThread>
 
+#include "effects/fields/buttonfield.h"
+#include "rendering/renderfunctions.h"
+#include "project/footage.h"
 #include "timeline/clip.h"
+#include "timeline/sequence.h"
 
 /**
  * Color field that keeps the alpha value in saved project files
@@ -57,7 +66,9 @@ OfxEffect::OfxEffect(Clip* c, const EffectMeta* em) :
   inst_fps_(0.0),
   out_tex_(nullptr),
   out_tex_width_(0),
-  out_tex_height_(0)
+  out_tex_height_(0),
+  render_playhead_(-1),
+  render_time_frames_(0.0)
 {
   SetFlags(OfxFlag);
 
@@ -111,6 +122,8 @@ bool OfxEffect::SupportsCPU() const {
 
 void OfxEffect::destroy_instance() {
   if (instance_ != nullptr) {
+    ofx_instance_set_param_changed_callback(instance_, nullptr, nullptr);
+    ofx_instance_set_frame_request_callback(instance_, nullptr, nullptr);
     ofx_instance_destroy(instance_);
     instance_ = nullptr;
   }
@@ -273,8 +286,34 @@ void OfxEffect::build_rows() {
 
     }
     // Group, Page, PushButton, Custom, Bytes and unknown parameter types have no editable value
-    // in Olive and are skipped.
+    // in Olive and are skipped here. PushButtons are added after all value rows below so the
+    // saved-row order of existing projects does not change.
   }
+
+  // OFX PushButton parameters have no value; they trigger an action in the plug-in such as
+  // opening the plug-in window or loading/saving a preset.
+  for (int pi = 0; pi < int(info_->params.size()); pi++) {
+    const OfxParamInfo& p = info_->params[pi];
+    if (p.secret || p.type != kOfxParamTypePushButton) continue;
+    QString label = QString::fromUtf8(p.label.c_str());
+    if (label.isEmpty()) label = QString::fromUtf8(p.name.c_str());
+    if (label.isEmpty()) label = tr("Button");
+    EffectRow* row = new EffectRow(this, label, false, false);
+    ButtonField* field = new ButtonField(row, tr("Open"));
+    if (!p.enabled) field->SetEnabled(false);
+    const int param_index = pi;
+    connect(field, &EffectField::Clicked, this, [this, param_index]() {
+      PressButton(param_index);
+    });
+  }
+
+  // Some plug-ins create their private editor window in BeginInstanceEdit instead of exposing a
+  // dedicated PushButton. Give every OFX effect a button that starts that editor session.
+  EffectRow* window_row = new EffectRow(this, tr("Plug-in Window"), false, false);
+  ButtonField* window_field = new ButtonField(window_row, tr("Open Window"));
+  connect(window_field, &EffectField::Clicked, this, [this]() {
+    OpenPluginWindow();
+  });
 }
 
 void OfxEffect::eval_binding(const Binding& b, double timecode, double* d, int* i, std::string* s) {
@@ -378,6 +417,96 @@ static double ofx_effect_key_time_cb(void* user, int param_index, int key_index)
   return (self != nullptr) ? self->param_key_time(param_index, key_index) : 0.0;
 }
 
+static void ofx_effect_param_changed_cb(void* user, int param_index, double time_frames,
+                                        const double* d, const int* i, const char* s) {
+  OfxEffect* self = static_cast<OfxEffect*>(user);
+  if (self != nullptr) self->on_plugin_param_changed(param_index, time_frames, d, i, s);
+}
+
+static bool ofx_effect_frame_request_cb(void* user, double time_frames, int width, int height,
+                                        std::vector<unsigned char>& rgba_topdown) {
+  OfxEffect* self = static_cast<OfxEffect*>(user);
+  return self != nullptr && self->provide_source_frame(time_frames, width, height, rgba_topdown);
+}
+
+void OfxEffect::RegisterCallbacks() {
+  if (instance_ == nullptr) return;
+  ofx_instance_set_param_callbacks(instance_, &ofx_effect_eval_cb,
+                                   &ofx_effect_key_count_cb, &ofx_effect_key_time_cb, this);
+  ofx_instance_set_param_changed_callback(instance_, &ofx_effect_param_changed_cb, this);
+  ofx_instance_set_frame_request_callback(instance_, &ofx_effect_frame_request_cb, this);
+}
+
+bool OfxEffect::provide_source_frame(double time_frames, int width, int height,
+                                     std::vector<unsigned char>& rgba_topdown) {
+  if (parent_clip == nullptr || width <= 0 || height <= 0) return false;
+
+  QMutexLocker locker(&frame_fetch_mutex_);
+  if (render_playhead_ < 0) return false;
+
+  const long current_frame = qRound64(render_time_frames_);
+  const long requested_frame = qRound64(time_frames);
+  if (requested_frame == current_frame) return false;
+
+  const long requested_playhead = render_playhead_ + (requested_frame - current_frame);
+  if (requested_playhead < parent_clip->timeline_in(true)
+      || requested_playhead >= parent_clip->timeline_out(true)) {
+    return false;
+  }
+
+  const size_t target_bytes = size_t(width) * size_t(height) * 4;
+  std::map<long, std::vector<unsigned char> >::iterator cached = frame_cache_.find(requested_playhead);
+  if (cached != frame_cache_.end()) {
+    if (cached->second.size() != target_bytes) return false;
+    rgba_topdown = cached->second;
+    return true;
+  }
+
+  std::vector<unsigned char> source;
+  int source_width = 0;
+  int source_height = 0;
+  if (!parent_clip->ReadSourceFrameAt(requested_playhead, source, source_width, source_height)) {
+    return false;
+  }
+  if (source_width <= 0 || source_height <= 0
+      || source.size() != size_t(source_width) * size_t(source_height) * 4) {
+    return false;
+  }
+
+  std::vector<unsigned char> result(target_bytes, 0);
+  if (source_width == width && source_height == height) {
+    result.swap(source);
+  } else {
+    QImage image(source.data(), source_width, source_height, source_width * 4,
+                 QImage::Format_RGBA8888);
+    QImage scaled = image.scaled(width, height, Qt::IgnoreAspectRatio,
+                                 Qt::SmoothTransformation)
+                        .convertToFormat(QImage::Format_RGBA8888);
+    for (int y = 0; y < height; y++) {
+      memcpy(result.data() + size_t(y) * size_t(width) * 4, scaled.constScanLine(y),
+             size_t(width) * 4);
+    }
+  }
+
+  Media* media = parent_clip->media();
+  if (media != nullptr && media->get_type() == MEDIA_TYPE_FOOTAGE) {
+    Footage* footage = media->to_footage();
+    if (footage != nullptr && !footage->alpha_is_premultiplied) {
+      for (size_t i = 0; i + 3 < result.size(); i += 4) {
+        const unsigned int alpha = result[i + 3];
+        if (alpha == 255) continue;
+        result[i] = static_cast<unsigned char>((result[i] * alpha + 127) / 255);
+        result[i + 1] = static_cast<unsigned char>((result[i + 1] * alpha + 127) / 255);
+        result[i + 2] = static_cast<unsigned char>((result[i + 2] * alpha + 127) / 255);
+      }
+    }
+  }
+
+  frame_cache_[requested_playhead] = result;
+  rgba_topdown.swap(result);
+  return rgba_topdown.size() == target_bytes;
+}
+
 void OfxEffect::sync_params(double timecode) {
   for (int k = 0; k < bindings_.size(); k++) {
     const Binding& b = bindings_.at(k);
@@ -451,7 +580,8 @@ bool OfxEffect::PrepareInstance(int width, int height, int project_width, int pr
 
 bool OfxEffect::ProcessFrame(double timecode, int width, int height,
                              int project_width, int project_height, double fps,
-                             const uint8_t* input_topdown, uint8_t* output_topdown, bool has_input) {
+                             const uint8_t* input_topdown, uint8_t* output_topdown, bool has_input,
+                             long playhead) {
   QMutexLocker locker(&mutex_);
   if (info_ == nullptr || width <= 0 || height <= 0 || project_width <= 0 || project_height <= 0 || fps <= 0.0) {
     return false;
@@ -459,16 +589,27 @@ bool OfxEffect::ProcessFrame(double timecode, int width, int height,
   if (!EnsureInstance(width, height, project_width, project_height, fps)) return false;
   if (!ofx_instance_supports_cpu(instance_)) return false;
 
-  ofx_instance_set_param_callbacks(instance_, &ofx_effect_eval_cb,
-                                   &ofx_effect_key_count_cb, &ofx_effect_key_time_cb, this);
+  {
+    QMutexLocker frame_locker(&frame_fetch_mutex_);
+    render_playhead_ = playhead;
+    render_time_frames_ = timecode * fps;
+    frame_cache_.clear();
+  }
+  RegisterCallbacks();
   sync_params(timecode);
-  return ofx_render_frame(instance_, timecode * fps, fps, width, height,
-                          input_topdown, output_topdown, has_input);
+  const bool rendered = ofx_render_frame(instance_, timecode * fps, fps, width, height,
+                                         input_topdown, output_topdown, has_input);
+  {
+    QMutexLocker frame_locker(&frame_fetch_mutex_);
+    render_playhead_ = -1;
+    frame_cache_.clear();
+  }
+  return rendered;
 }
 
 bool OfxEffect::ProcessFrameGL(double timecode, int width, int height,
                                int project_width, int project_height, double fps,
-                               unsigned int input_texture, bool has_input) {
+                               unsigned int input_texture, bool has_input, long playhead) {
   QMutexLocker locker(&mutex_);
   if (info_ == nullptr
       || width <= 0 || height <= 0 || project_width <= 0 || project_height <= 0 || fps <= 0.0) {
@@ -479,11 +620,22 @@ bool OfxEffect::ProcessFrameGL(double timecode, int width, int height,
   if (!ofx_instance_supports_opengl(instance_) || ofx_instance_gl_depth(instance_) < 0) return false;
   if (!EnsureOutputTexture(width, height)) return false;
 
-  ofx_instance_set_param_callbacks(instance_, &ofx_effect_eval_cb,
-                                   &ofx_effect_key_count_cb, &ofx_effect_key_time_cb, this);
+  {
+    QMutexLocker frame_locker(&frame_fetch_mutex_);
+    render_playhead_ = playhead;
+    render_time_frames_ = timecode * fps;
+    frame_cache_.clear();
+  }
+  RegisterCallbacks();
   sync_params(timecode);
-  return ofx_render_frame_gl(instance_, timecode * fps, fps, width, height,
-                             input_texture, out_tex_->textureId(), has_input);
+  const bool rendered = ofx_render_frame_gl(instance_, timecode * fps, fps, width, height,
+                                           input_texture, out_tex_->textureId(), has_input);
+  {
+    QMutexLocker frame_locker(&frame_fetch_mutex_);
+    render_playhead_ = -1;
+    frame_cache_.clear();
+  }
+  return rendered;
 }
 
 bool OfxEffect::EnsureOutputTexture(int width, int height) {
@@ -515,4 +667,150 @@ bool OfxEffect::UploadOutput(int width, int height, const uint8_t* topdown) {
 
 GLuint OfxEffect::OutputTextureId() const {
   return (out_tex_ != nullptr) ? out_tex_->textureId() : 0;
+}
+
+bool OfxEffect::EnsureEditorInstance(double* timecode) {
+  if (info_ == nullptr) return false;
+  Clip* c = parent_clip;
+  int project_width = 1920;
+  int project_height = 1080;
+  double fps = 30.0;
+  double tc = 0.0;
+  int div = 1;
+  if (c != nullptr) {
+    if (c->sequence != nullptr) {
+      if (c->sequence->frame_rate > 0.0) fps = c->sequence->frame_rate;
+      tc = playhead_to_clip_seconds(c, c->sequence->playhead);
+    }
+    if (c->IsAdjustmentLayer() && c->sequence != nullptr) {
+      project_width = c->sequence->width;
+      project_height = c->sequence->height;
+    } else {
+      project_width = c->media_width();
+      project_height = c->media_height();
+    }
+    if ((project_width <= 0 || project_height <= 0) && c->sequence != nullptr) {
+      project_width = c->sequence->width;
+      project_height = c->sequence->height;
+    }
+    div = qMax(1, c->fbo_divider);
+  }
+  if (project_width <= 0) project_width = 1920;
+  if (project_height <= 0) project_height = 1080;
+  const int width = qMax(1, project_width / div);
+  const int height = qMax(1, project_height / div);
+  if (!EnsureInstance(width, height, project_width, project_height, fps)) return false;
+  RegisterCallbacks();
+  sync_params(tc);
+  ofx_instance_set_time(instance_, tc * fps, fps);
+  if (timecode != nullptr) *timecode = tc;
+  return true;
+}
+
+void OfxEffect::OpenPluginWindow() {
+  QMutexLocker locker(&mutex_);
+  double timecode = 0.0;
+  if (!EnsureEditorInstance(&timecode)) {
+    qWarning() << "OFX: cannot create instance for plug-in window"
+               << (info_ != nullptr ? QString::fromStdString(info_->identifier) : QString());
+    return;
+  }
+  // Restart the editor session so a plug-in window that was closed by the user opens again.
+  if (ofx_instance_is_editing(instance_)) {
+    ofx_instance_end_edit(instance_);
+  }
+  ofx_instance_begin_edit(instance_);
+}
+
+void OfxEffect::PressButton(int param_index) {
+  QMutexLocker locker(&mutex_);
+  double timecode = 0.0;
+  if (!EnsureEditorInstance(&timecode)) {
+    qWarning() << "OFX: cannot create instance for button"
+               << (info_ != nullptr ? QString::fromStdString(info_->identifier) : QString());
+    return;
+  }
+  ofx_instance_begin_edit(instance_);
+  ofx_instance_press_button(instance_, param_index, timecode * inst_fps_, inst_fps_);
+}
+
+void OfxEffect::on_plugin_param_changed(int param_index, double time_frames,
+                                        const double* d, const int* i, const char* s) {
+  const double d0 = (d != nullptr) ? d[0] : 0.0;
+  const double d1 = (d != nullptr) ? d[1] : 0.0;
+  const double d2 = (d != nullptr) ? d[2] : 0.0;
+  const double d3 = (d != nullptr) ? d[3] : 0.0;
+  const int i0 = (i != nullptr) ? i[0] : 0;
+  const int i1 = (i != nullptr) ? i[1] : 0;
+  const int i2 = (i != nullptr) ? i[2] : 0;
+  const int i3 = (i != nullptr) ? i[3] : 0;
+  const QString value = QString::fromUtf8(s != nullptr ? s : "");
+
+  QCoreApplication* app = QCoreApplication::instance();
+  if (app == nullptr || QThread::currentThread() == app->thread()) {
+    QMutexLocker locker(&mutex_);
+    apply_plugin_param_change(param_index, time_frames, d0, d1, d2, d3, i0, i1, i2, i3, value);
+  } else {
+    QPointer<OfxEffect> guard(this);
+    QMetaObject::invokeMethod(this, [guard, param_index, time_frames, d0, d1, d2, d3,
+                                     i0, i1, i2, i3, value]() {
+      if (guard.isNull()) return;
+      QMutexLocker locker(&guard->mutex_);
+      guard->apply_plugin_param_change(param_index, time_frames, d0, d1, d2, d3, i0, i1, i2, i3, value);
+    }, Qt::QueuedConnection);
+  }
+}
+
+void OfxEffect::apply_plugin_param_change(int param_index, double time_frames,
+                                          double d0, double d1, double d2, double d3,
+                                          int i0, int i1, int i2, int i3, const QString& s) {
+  const Binding* b = find_binding(param_index);
+  if (b == nullptr || b->fields[0] == nullptr) return;
+  const double timecode = (inst_fps_ > 0.0) ? (time_frames / inst_fps_) : time_frames;
+  switch (b->kind) {
+  case B_DOUBLE:
+    b->fields[0]->SetValueAt(timecode, d0);
+    break;
+  case B_INTEGER:
+    b->fields[0]->SetValueAt(timecode, double(i0));
+    break;
+  case B_BOOL:
+    b->fields[0]->SetValueAt(timecode, i0 != 0);
+    break;
+  case B_CHOICE:
+    b->fields[0]->SetValueAt(timecode, i0);
+    break;
+  case B_RGBA:
+    b->fields[0]->SetValueAt(timecode, QColor::fromRgbF(qBound(0.0, d0, 1.0), qBound(0.0, d1, 1.0),
+                                                       qBound(0.0, d2, 1.0), qBound(0.0, d3, 1.0)));
+    break;
+  case B_RGB:
+    b->fields[0]->SetValueAt(timecode, QColor::fromRgbF(qBound(0.0, d0, 1.0), qBound(0.0, d1, 1.0),
+                                                       qBound(0.0, d2, 1.0)));
+    break;
+  case B_DOUBLE2:
+    b->fields[0]->SetValueAt(timecode, d0);
+    if (b->fields[1] != nullptr) b->fields[1]->SetValueAt(timecode, d1);
+    break;
+  case B_DOUBLE3:
+    b->fields[0]->SetValueAt(timecode, d0);
+    if (b->fields[1] != nullptr) b->fields[1]->SetValueAt(timecode, d1);
+    if (b->fields[2] != nullptr) b->fields[2]->SetValueAt(timecode, d2);
+    break;
+  case B_INT2:
+    b->fields[0]->SetValueAt(timecode, double(i0));
+    if (b->fields[1] != nullptr) b->fields[1]->SetValueAt(timecode, double(i1));
+    break;
+  case B_INT3:
+    b->fields[0]->SetValueAt(timecode, double(i0));
+    if (b->fields[1] != nullptr) b->fields[1]->SetValueAt(timecode, double(i1));
+    if (b->fields[2] != nullptr) b->fields[2]->SetValueAt(timecode, double(i2));
+    break;
+  case B_STRING:
+  case B_STRCHOICE:
+    b->fields[0]->SetValueAt(timecode, s);
+    break;
+  default:
+    break;
+  }
 }

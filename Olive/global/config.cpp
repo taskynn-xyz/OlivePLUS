@@ -69,6 +69,7 @@ Config::Config()
     seek_also_selects(false),
     auto_seek_to_beginning(true),
     effect_textbox_lines(3),
+    hide_ofx_warning(false),
     use_software_fallback(false),
     gpu_acceleration(olive::kGPUAccelerationBalanced),
     render_threads(0),
@@ -86,6 +87,7 @@ Config::Config()
     default_sequence_audio_channel_layout(3),
     locked_panels(false),
     ui_animations(true),
+    ui_scale_percent(100),
     ui_animation_speed(1.0),
     ui_motion_blur(1.0),
     smooth_scrolling(true),
@@ -230,6 +232,9 @@ void Config::load(QString path) {
         } else if (stream.name() == "EffectTextboxLines") {
           stream.readNext();
           effect_textbox_lines = stream.text().toInt();
+        } else if (stream.name() == "HideOFXWarning") {
+          stream.readNext();
+          hide_ofx_warning = (stream.text() == "1");
         } else if (stream.name() == "UseSoftwareFallback") {
           stream.readNext();
           use_software_fallback = (stream.text() == "1");
@@ -292,6 +297,9 @@ void Config::load(QString path) {
         } else if (stream.name() == "UIAnimations") {
           stream.readNext();
           ui_animations = (stream.text() == "1");
+        } else if (stream.name() == "UIScalePercent") {
+          stream.readNext();
+          ui_scale_percent = qBound(75, stream.text().toInt(), 150);
         } else if (stream.name() == "UIAnimationSpeed") {
           stream.readNext();
           ui_animation_speed = qBound(0.25, stream.text().toDouble(), 3.0);
@@ -381,6 +389,7 @@ void Config::save(QString path) {
   stream.writeTextElement("AutoSeekToBeginning", QString::number(auto_seek_to_beginning));
   stream.writeTextElement("CSSPath", css_path);
   stream.writeTextElement("EffectTextboxLines", QString::number(effect_textbox_lines));
+  stream.writeTextElement("HideOFXWarning", QString::number(hide_ofx_warning));
   stream.writeTextElement("UseSoftwareFallback", QString::number(use_software_fallback));
   stream.writeTextElement("GPUAcceleration", QString::number(gpu_acceleration));
   stream.writeTextElement("RenderThreads", QString::number(render_threads));
@@ -401,6 +410,7 @@ void Config::save(QString path) {
   stream.writeTextElement("DefaultSequenceAudioLayout", QString::number(default_sequence_audio_channel_layout));
   stream.writeTextElement("LockedPanels", QString::number(locked_panels));
   stream.writeTextElement("UIAnimations", QString::number(ui_animations));
+  stream.writeTextElement("UIScalePercent", QString::number(ui_scale_percent));
   stream.writeTextElement("UIAnimationSpeed", QString::number(ui_animation_speed));
   stream.writeTextElement("UIMotionBlur", QString::number(ui_motion_blur));
   stream.writeTextElement("SmoothScrolling", QString::number(smooth_scrolling));

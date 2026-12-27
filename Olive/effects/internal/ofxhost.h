@@ -177,6 +177,14 @@ struct OfxInstance;
  */
 void ofx_scan_plugins();
 
+/**
+ * @brief Give OFX plug-ins the native handle of the main application window
+ *
+ * Plug-ins use kOfxPropHostOSHandle to parent their own editor and preset windows. On Windows
+ * this is the HWND of Olive's main window.
+ */
+void ofx_set_host_os_handle(void* handle);
+
 int ofx_plugin_count();
 const OfxPluginInfo* ofx_plugin_info(int index);
 
@@ -219,6 +227,48 @@ void ofx_instance_set_param_callbacks(OfxInstance* instance, OfxParamEvalFunc ev
                                       OfxParamKeyCountFunc key_count_func, OfxParamKeyTimeFunc key_time_func,
                                       void* user);
 void ofx_instance_set_param_animating(OfxInstance* instance, int param_index, bool animating);
+
+/**
+ * Called when a plug-in changes one of its own parameters through the parameter suite
+ * (paramSetValue or paramSetValueAtTime). Values are copies, so the callback may safely be queued
+ * to the UI thread. Calls made during a render action are ignored.
+ */
+typedef void (*OfxParamChangedFunc)(void* user, int param_index, double time_frames,
+                                    const double* d, const int* i, const char* s);
+void ofx_instance_set_param_changed_callback(OfxInstance* instance,
+                                             OfxParamChangedFunc callback, void* user);
+
+/**
+ * Supply an input image for a time other than the frame currently being rendered.
+ *
+ * Temporal plug-ins fetch source frames with clipGetImage at shifted times. The callback
+ * provides RGBA8 pixels in top-down row order; the host converts them to the plug-in pixel
+ * depth and OFX bottom-up layout. It returns false when no image exists at that time.
+ */
+typedef bool (*OfxFrameRequestFunc)(void* user, double time_frames, int width, int height,
+                                    std::vector<unsigned char>& rgba_topdown);
+void ofx_instance_set_frame_request_callback(OfxInstance* instance,
+                                             OfxFrameRequestFunc callback, void* user);
+
+/**
+ * @brief Tell the plug-in which time and frame rate the editor is currently showing
+ */
+void ofx_instance_set_time(OfxInstance* instance, double time_frames, double fps);
+
+/**
+ * @brief Open/close the plug-in's private editor interface (BeginInstanceEdit/EndInstanceEdit)
+ */
+bool ofx_instance_begin_edit(OfxInstance* instance);
+void ofx_instance_end_edit(OfxInstance* instance);
+bool ofx_instance_is_editing(const OfxInstance* instance);
+
+/**
+ * @brief Trigger a PushButton parameter (InstanceChanged with UserEdited)
+ *
+ * Used for plug-in buttons such as Load Preset, Save Preset and Edit Effect.
+ */
+bool ofx_instance_press_button(OfxInstance* instance, int param_index,
+                               double time_frames, double fps);
 
 /**
  * @brief Render one frame through the OFX instance.

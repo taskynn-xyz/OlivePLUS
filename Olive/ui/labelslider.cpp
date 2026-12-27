@@ -37,7 +37,7 @@ LabelSlider::LabelSlider(QWidget* parent) : QLabel(parent) {
   // set a default frame rate - fallback, shouldn't ever really be used
   frame_rate = 30;
 
-  decimal_places = 1;
+  decimal_places = 3;
   drag_start = false;
   drag_proc = false;
   min_enabled = false;

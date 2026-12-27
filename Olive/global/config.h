@@ -486,6 +486,11 @@ struct Config {
   int effect_textbox_lines;
 
   /**
+   * @brief Hide the OFX performance warning in the Effect Controls panel
+   */
+  bool hide_ofx_warning;
+
+  /**
    * @brief Use software fallbacks when possible
    *
    * Olive uses a lot of OpenGL-based hardware acceleration for performance. Some older hardware has difficulty
@@ -646,6 +651,11 @@ struct Config {
    * Turn off for instant changes.
    */
   bool ui_animations;
+
+  /**
+   * @brief UI scale percentage applied to the application font at startup
+   */
+  int ui_scale_percent;
 
   /**
    * @brief Speed multiplier for UI animations

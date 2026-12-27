@@ -25,6 +25,7 @@
 #include <QVector>
 
 class EffectField;
+struct EffectMeta;
 
 class EffectKeyframe {
 public:
@@ -33,6 +34,13 @@ public:
   int type;
   long time;
   QVariant data;
+  int easing;
+  double easing_strength;
+  int easing_count;
+  int easing_seed;
+  int easing_step_size;
+  double easing_amplitude;
+  double easing_decay;
 
   // only for bezier type
   double pre_handle_x;
@@ -41,12 +49,23 @@ public:
   double post_handle_y;
 };
 
+struct KeyframeClipboardItem {
+  const EffectMeta* effect_meta;
+  int row_index;
+  int field_index;
+  long relative_timeline_time;
+  double sequence_frame_rate;
+  EffectKeyframe key;
+};
+
+QVector<KeyframeClipboardItem>& keyframe_clipboard();
+
 /**
  * @brief Easing presets that can be applied to keyframes
  *
- * LINEAR and HOLD only change the interpolation type. SMOOTH, IN_OUT, IN and OUT switch to bezier
- * interpolation and build the handles automatically, so a keyframe can be eased without dragging
- * handles in the Graph Editor.
+ * LINEAR and HOLD select the corresponding interpolation type. SMOOTH, IN_OUT, IN and OUT use
+ * bezier interpolation. ELASTIC, BOUNCE, RANDOM and STEP use explicit interpolation modes and
+ * per-key settings, saved so playback and the Graph Editor use the same curve.
  */
 enum KeyframeEasing {
   /** Straight interpolation towards the next keyframe. */
@@ -68,8 +87,24 @@ enum KeyframeEasing {
   KEYFRAME_EASING_OUT,
 
   /** Strong ease in and out: flat ends and a very fast change in the middle. */
-  KEYFRAME_EASING_SHARP_IN_OUT
+  KEYFRAME_EASING_SHARP_IN_OUT,
+
+  /** Elastic overshoot and settle. */
+  KEYFRAME_EASING_ELASTIC,
+
+  /** Bouncing arrival at the next keyframe. */
+  KEYFRAME_EASING_BOUNCE,
+
+  /** Seeded, smooth random movement that meets both keyframes. */
+  KEYFRAME_EASING_RANDOM,
+
+  /** Move through a set number of even value steps between keyframes. */
+  KEYFRAME_EASING_STEP
 };
+
+double evaluate_keyframe_easing(int easing, double progress, long start_time, long end_time,
+                                double strength = 0.35, int count = 4, int seed = 0,
+                                int step_size = 8, double amplitude = 1.0, double decay = 0.75);
 
 void delete_keyframes(QVector<EffectField *> &selected_key_fields, QVector<int> &selected_keys);
 

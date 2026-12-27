@@ -417,6 +417,7 @@ private:
      * @brief Internal variable set to **TRUE** by main() if a project file was set as an argument
      */
     bool enable_load_project_on_init;
+    bool recovery_load_started;
 
     /**
      * @brief Internal translator object that interfaces with the currently loaded language file

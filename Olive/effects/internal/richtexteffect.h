@@ -24,6 +24,7 @@ protected:
    * title takes its formatting from the effect panel rather than only from the stored HTML.
    */
   virtual void PrepareDocument(QTextDocument& doc, double timecode);
+  virtual void RenderDocument(QTextDocument& doc, double timecode, const QPoint& offset);
 
   QPoint CalculateRenderOffset(double timecode, int doc_width, int doc_height);
   void BuildStyle(double timecode, TextViewStyle& style);

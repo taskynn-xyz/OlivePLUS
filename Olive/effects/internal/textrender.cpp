@@ -288,3 +288,4 @@ void olive::text::RenderStyledPath(QImage& target, const QPainterPath& path, con
   runs.append(run);
   DrawStyledRuns(target, runs, offset, clip, style);
 }
+

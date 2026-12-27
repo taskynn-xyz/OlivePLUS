@@ -26,10 +26,7 @@
 /**
  * @brief The DemoNotice class
  *
- * Simple dialog shown on startup to introduce Olive as alpha software (in release builds). Can be run from anywhere,
- * but there should be no reason to create it outside of the application launch.
- *
- * To be phased out as Olive gains maturity.
+ * Startup welcome dialog with shortcuts for project and sequence actions and a recent-project list.
  */
 class DemoNotice : public QDialog
 {

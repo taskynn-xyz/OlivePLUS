@@ -26,6 +26,7 @@
 #include <QSignalBlocker>
 #include <QtMath>
 #include <QWheelEvent>
+#include <QMutexLocker>
 
 #include "effects/effect.h"
 #include "ui/collapsiblewidget.h"
@@ -38,6 +39,7 @@
 #include "panels/viewer.h"
 #include "ui/viewerwidget.h"
 #include "timeline/sequence.h"
+#include "rendering/renderfunctions.h"
 #include "panels/grapheditor.h"
 #include "ui/keyframedrawing.h"
 #include "ui/clickablelabel.h"
@@ -104,6 +106,14 @@ void KeyframeView::show_context_menu(const QPoint& pos) {
     ease_in->setProperty("easing", int(KEYFRAME_EASING_IN));
     QAction* ease_out = easing_menu->addAction(tr("Ease Out (leave slowly)"));
     ease_out->setProperty("easing", int(KEYFRAME_EASING_OUT));
+    QAction* elastic = easing_menu->addAction(tr("Elastic"));
+    elastic->setProperty("easing", int(KEYFRAME_EASING_ELASTIC));
+    QAction* bounce = easing_menu->addAction(tr("Bounce"));
+    bounce->setProperty("easing", int(KEYFRAME_EASING_BOUNCE));
+    QAction* random = easing_menu->addAction(tr("Random"));
+    random->setProperty("easing", int(KEYFRAME_EASING_RANDOM));
+    QAction* step = easing_menu->addAction(tr("Step"));
+    step->setProperty("easing", int(KEYFRAME_EASING_STEP));
     menu.addMenu(easing_menu);
 
     menu.addSeparator();
@@ -117,6 +127,10 @@ void KeyframeView::show_context_menu(const QPoint& pos) {
     easing_actions.append(sharp_both);
     easing_actions.append(ease_in);
     easing_actions.append(ease_out);
+    easing_actions.append(elastic);
+    easing_actions.append(bounce);
+    easing_actions.append(random);
+    easing_actions.append(step);
     for (int i=0;i<easing_actions.size();i++) {
       QAction* action = easing_actions.at(i);
       connect(action, &QAction::triggered, this, [this, action]() { menu_apply_easing(action); });
@@ -150,7 +164,9 @@ void KeyframeView::menu_set_key_type(QAction* a) {
     ComboAction* ca = new ComboAction();
     for (int i=0;i<selected_fields.size();i++) {
       EffectField* f = selected_fields.at(i);
-      ca->append(new SetInt(&f->keyframes[selected_keyframes.at(i)].type, a->data().toInt()));
+      EffectKeyframe& key = f->keyframes[selected_keyframes.at(i)];
+      ca->append(new SetInt(&key.type, a->data().toInt()));
+      ca->append(new SetInt(&key.easing, KEYFRAME_EASING_LINEAR));
     }
     olive::UndoStack.push(ca);
     update_effect_ui();
@@ -337,6 +353,145 @@ void KeyframeView::delete_selected_keyframes() {
   delete_keyframes(selected_fields, selected_keyframes);
 }
 
+void KeyframeView::copy_selected_keyframes(bool cut) {
+  keyframe_clipboard().clear();
+  if (selected_fields.isEmpty() || selected_fields.size() != selected_keyframes.size()) {
+    return;
+  }
+
+  long earliest_frame = LONG_MAX;
+  for (int i = 0; i < selected_fields.size(); ++i) {
+    EffectField* field = selected_fields.at(i);
+    const int key_index = selected_keyframes.at(i);
+    if (field == nullptr) continue;
+    EffectRow* row = field->GetParentRow();
+    Effect* effect = row != nullptr ? row->GetParentEffect() : nullptr;
+    Clip* clip = effect != nullptr ? effect->parent_clip : nullptr;
+    if (clip == nullptr) continue;
+    QMutexLocker locker(&field->value_mutex_);
+    if (key_index < 0 || key_index >= field->keyframes.size()) continue;
+    const long timeline_time = clip->timeline_in()
+        + field->keyframes.at(key_index).time - clip->clip_in();
+    earliest_frame = qMin(earliest_frame, timeline_time);
+  }
+  if (earliest_frame == LONG_MAX) {
+    return;
+  }
+
+  for (int i = 0; i < selected_fields.size(); ++i) {
+    EffectField* field = selected_fields.at(i);
+    const int key_index = selected_keyframes.at(i);
+    if (field == nullptr) continue;
+    EffectRow* row = field->GetParentRow();
+    if (row == nullptr) continue;
+    const int field_index = [&]() {
+      for (int j = 0; j < row->FieldCount(); ++j) {
+        if (row->Field(j) == field) return j;
+      }
+      return -1;
+    }();
+    int effect_row_index = -1;
+    Effect* effect = row->GetParentEffect();
+    if (effect == nullptr || effect->parent_clip == nullptr) continue;
+    for (int j = 0; j < effect->row_count(); ++j) {
+      if (effect->row(j) == row) {
+        effect_row_index = j;
+        break;
+      }
+    }
+    if (field_index < 0 || effect_row_index < 0) continue;
+    KeyframeClipboardItem item;
+    item.effect_meta = effect->meta;
+    item.row_index = effect_row_index;
+    item.field_index = field_index;
+    {
+      QMutexLocker locker(&field->value_mutex_);
+      if (key_index < 0 || key_index >= field->keyframes.size()) continue;
+      const long timeline_time = effect->parent_clip->timeline_in()
+          + field->keyframes.at(key_index).time - effect->parent_clip->clip_in();
+      item.relative_timeline_time = timeline_time - earliest_frame;
+      item.sequence_frame_rate = effect->parent_clip->sequence->frame_rate;
+      item.key = field->keyframes.at(key_index);
+    }
+    keyframe_clipboard().append(item);
+  }
+
+  if (cut && !selected_fields.isEmpty()) {
+    delete_selected_keyframes();
+  }
+}
+
+void KeyframeView::paste_keyframes() {
+  if (keyframe_clipboard().isEmpty() || panel_effect_controls == nullptr
+      || olive::ActiveSequence == nullptr) {
+    return;
+  }
+
+  ComboAction* ca = new ComboAction();
+  const long paste_timeline_frame = olive::ActiveSequence->playhead;
+  QHash<EffectField*, int> pending_insertions;
+  bool added = false;
+
+  for (int i = 0; i < keyframe_clipboard().size(); ++i) {
+    const KeyframeClipboardItem& item = keyframe_clipboard().at(i);
+    for (int j = 0; j < rows.size(); ++j) {
+      EffectRow* row = rows.at(j);
+      Effect* effect = row != nullptr ? row->GetParentEffect() : nullptr;
+      if (effect == nullptr || item.row_index < 0
+          || effect->meta != item.effect_meta
+          || item.row_index >= effect->row_count()
+          || effect->row(item.row_index) != row
+          || item.field_index < 0 || item.field_index >= row->FieldCount()) {
+        continue;
+      }
+      EffectField* field = row->Field(item.field_index);
+      Clip* clip = effect->parent_clip;
+      if (field == nullptr || clip == nullptr || !field->IsEnabled()) {
+        continue;
+      }
+      if (!row->IsKeyframing()) {
+        ca->append(new SetIsKeyframing(row, true));
+      }
+      const double frame_scale = clip->sequence->frame_rate / item.sequence_frame_rate;
+      const long relative_time = qRound64(item.relative_timeline_time * frame_scale);
+      const long target_time = clip->clip_in()
+          + paste_timeline_frame + relative_time - clip->timeline_in();
+      int existing = -1;
+      int field_size = 0;
+      {
+        QMutexLocker locker(&field->value_mutex_);
+        field_size = field->keyframes.size();
+        for (int k = 0; k < field_size; ++k) {
+          if (field->keyframes.at(k).time == target_time) {
+            existing = k;
+            break;
+          }
+        }
+      }
+      EffectKeyframe key = item.key;
+      key.time = target_time;
+      key.pre_handle_x *= frame_scale;
+      key.post_handle_x *= frame_scale;
+      if (existing >= 0) {
+        ca->append(new SetEffectKeyframe(field, existing, key));
+      } else {
+        const int insert_index = field_size + pending_insertions.value(field, 0);
+        pending_insertions[field] = pending_insertions.value(field, 0) + 1;
+        ca->append(new KeyframeInsert(field, insert_index, key));
+      }
+      added = true;
+    }
+  }
+
+  if (added && ca->hasActions()) {
+    olive::UndoStack.push(ca);
+    update_effect_ui();
+    update_keys();
+  } else {
+    delete ca;
+  }
+}
+
 void KeyframeView::set_x_scroll(int s) {
   x_scroll = s;
   update_keys();
@@ -451,6 +606,7 @@ void KeyframeView::mousePressEvent(QMouseEvent *event) {
   if (event->button() == Qt::LeftButton) {
     mousedown = true;
   }
+  setFocus(Qt::MouseFocusReason);
 }
 
 void KeyframeView::mouseMoveEvent(QMouseEvent* event) {

@@ -174,14 +174,26 @@ void TextEffect::redraw(double timecode) {
   if (!qIsFinite(requested_size) || requested_size <= 0.0) {
     return;
   }
-  const double size_value = qMin(requested_size, 4096.0);
 
   QColor bkg = set_color_button->GetColorAt(timecode);
   bkg.setAlpha(0);
   img.fill(bkg);
 
-  QPainter p(&img);
-  p.setRenderHint(QPainter::Antialiasing);
+  QPainterPath path;
+  BuildTextPath(timecode, path);
+  if (path.isEmpty()) {
+    return;
+  }
+  RenderText(timecode, path);
+}
+
+void TextEffect::BuildTextPath(double timecode, QPainterPath& out_path) {
+  const double requested_size = size_val->GetDoubleAt(timecode);
+  if (!qIsFinite(requested_size) || requested_size <= 0.0) {
+    return;
+  }
+  const double size_value = qMin(requested_size, 4096.0);
+
   const double padding_value = padding_field->GetDoubleAt(timecode);
   const int padding = qIsFinite(padding_value)
       ? qBound(-100000, qRound(padding_value), 100000) : 0;
@@ -197,7 +209,6 @@ void TextEffect::redraw(double timecode) {
   font.setStyleHint(QFont::Helvetica, QFont::PreferAntialias);
   font.setFamily(family);
   font.setPointSize(qRound(size_value));
-  p.setFont(font);
   QFontMetrics fm(font);
 
   // Use FreeType outlines when the selected variable font has non-default axis values. Qt 5's
@@ -401,39 +412,51 @@ void TextEffect::redraw(double timecode) {
   path.translate((qIsFinite(pos_x) ? pos_x : 0.0) + padding,
                  (qIsFinite(pos_y) ? pos_y : 0.0) + padding);
 
-  // draw software shadow
-  if (shadow_bool->GetBoolAt(timecode)) {
-    p.setPen(Qt::NoPen);
+  out_path = path;
+}
 
-    // calculate offset using distance and angle
-    const double angle_value = shadow_angle->GetDoubleAt(timecode);
-    const double angle = (qIsFinite(angle_value) ? angle_value : 0.0) * M_PI / 180.0;
-    const double distance_value = shadow_distance->GetDoubleAt(timecode);
-    const int max_dimension = qMax(1, qMax(img.width(), img.height()));
-    const double distance = qIsFinite(distance_value)
-        ? double(qFloor(qBound(-double(max_dimension), distance_value, double(max_dimension))))
-        : 0.0;
-    int shadow_x_offset = qRound(qCos(angle) * distance);
-    int shadow_y_offset = qRound(qSin(angle) * distance);
-
-    QPainterPath shadow_path(path);
-    shadow_path.translate(shadow_x_offset, shadow_y_offset);
-
-    QColor col = shadow_color->GetColorAt(timecode);
-    col.setAlpha(0);
-    img.fill(col);
-
-    const double opacity_value = shadow_opacity->GetDoubleAt(timecode);
-    col.setAlphaF(qBound(0.0, (qIsFinite(opacity_value) ? opacity_value : 0.0) * 0.01, 1.0));
-    p.setBrush(col);
-    p.drawPath(shadow_path);
-
-    const double softness_value = shadow_softness->GetDoubleAt(timecode);
-    const int blurSoftness = qIsFinite(softness_value)
-        ? qBound(0, qFloor(qBound(0.0, softness_value, double(max_dimension))), max_dimension)
-        : 0;
-    if (blurSoftness > 0) olive::ui::blur(img, img.rect(), blurSoftness, true);
+void TextEffect::DrawTextShadow(double timecode, const QPainterPath& path) {
+  if (!shadow_bool->GetBoolAt(timecode)) {
+    return;
   }
+
+  // calculate offset using distance and angle
+  const double angle_value = shadow_angle->GetDoubleAt(timecode);
+  const double angle = (qIsFinite(angle_value) ? angle_value : 0.0) * M_PI / 180.0;
+  const double distance_value = shadow_distance->GetDoubleAt(timecode);
+  const int max_dimension = qMax(1, qMax(img.width(), img.height()));
+  const double distance = qIsFinite(distance_value)
+      ? double(qFloor(qBound(-double(max_dimension), distance_value, double(max_dimension))))
+      : 0.0;
+  int shadow_x_offset = qRound(qCos(angle) * distance);
+  int shadow_y_offset = qRound(qSin(angle) * distance);
+
+  QPainterPath shadow_path(path);
+  shadow_path.translate(shadow_x_offset, shadow_y_offset);
+
+  QColor col = shadow_color->GetColorAt(timecode);
+  const double opacity_value = shadow_opacity->GetDoubleAt(timecode);
+  col.setAlphaF(qBound(0.0, (qIsFinite(opacity_value) ? opacity_value : 0.0) * 0.01, 1.0));
+
+  QPainter p(&img);
+  p.setRenderHint(QPainter::Antialiasing);
+  p.setPen(Qt::NoPen);
+  p.setBrush(col);
+  p.drawPath(shadow_path);
+  p.end();
+
+  const double softness_value = shadow_softness->GetDoubleAt(timecode);
+  const int blurSoftness = qIsFinite(softness_value)
+      ? qBound(0, qFloor(qBound(0.0, softness_value, double(max_dimension))), max_dimension)
+      : 0;
+  if (blurSoftness > 0) {
+    olive::ui::blur(img, img.rect(), blurSoftness, true);
+  }
+}
+
+void TextEffect::DrawTextFace(double timecode, const QPainterPath& path) {
+  QPainter p(&img);
+  p.setRenderHint(QPainter::Antialiasing);
 
   // draw outline
   const double outline_value = outline_width->GetDoubleAt(timecode);
@@ -453,8 +476,12 @@ void TextEffect::redraw(double timecode) {
   p.setPen(Qt::NoPen);
   p.setBrush(set_color_button->GetColorAt(timecode));
   p.drawPath(path);
-
   p.end();
+}
+
+void TextEffect::RenderText(double timecode, const QPainterPath& path) {
+  DrawTextShadow(timecode, path);
+  DrawTextFace(timecode, path);
 }
 
 void TextEffect::shadow_enable(bool e) {

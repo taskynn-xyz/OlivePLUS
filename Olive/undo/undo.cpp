@@ -1120,6 +1120,56 @@ void KeyframeAdd::doRedo() {
   }
 }
 
+KeyframeInsert::KeyframeInsert(EffectField* ifield, int iindex, const EffectKeyframe& ikey) :
+  field(ifield),
+  index(iindex),
+  key(ikey)
+{}
+
+void KeyframeInsert::doUndo() {
+  QMutexLocker locker(&field->value_mutex_);
+  if (index >= 0 && index < field->keyframes.size()) {
+    field->keyframes.removeAt(index);
+  }
+}
+
+void KeyframeInsert::doRedo() {
+  QMutexLocker locker(&field->value_mutex_);
+  field->keyframes.insert(qBound(0, index, field->keyframes.size()), key);
+}
+
+SetEffectKeyframe::SetEffectKeyframe(EffectField* ifield, int iindex, const EffectKeyframe& ikey) :
+  field(ifield),
+  index(iindex),
+  new_key(ikey)
+{
+  QMutexLocker locker(&field->value_mutex_);
+  old_key = field->keyframes.at(index);
+}
+
+SetEffectKeyframe::SetEffectKeyframe(EffectField* ifield, int iindex,
+                                     const EffectKeyframe& iold_key,
+                                     const EffectKeyframe& inew_key) :
+  field(ifield),
+  index(iindex),
+  old_key(iold_key),
+  new_key(inew_key)
+{}
+
+void SetEffectKeyframe::doUndo() {
+  QMutexLocker locker(&field->value_mutex_);
+  if (index >= 0 && index < field->keyframes.size()) {
+    field->keyframes[index] = old_key;
+  }
+}
+
+void SetEffectKeyframe::doRedo() {
+  QMutexLocker locker(&field->value_mutex_);
+  if (index >= 0 && index < field->keyframes.size()) {
+    field->keyframes[index] = new_key;
+  }
+}
+
 SetIsKeyframing::SetIsKeyframing(EffectRow *irow, bool ib) {
   row = irow;
   b = ib;

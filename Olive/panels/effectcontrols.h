@@ -75,6 +75,8 @@ public:
   void set_zoom(bool in);
   bool keyframe_focus();
   void delete_selected_keyframes();
+  void copy_selected_keyframes(bool cut);
+  void paste_keyframes();
   void scroll_to_frame(long frame);
 
   double zoom;

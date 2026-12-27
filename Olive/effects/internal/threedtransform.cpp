@@ -10,18 +10,112 @@
 
 namespace {
 
-// Must match MAX_SAMPLES in motionblur.frag
+// Must match MAX_SAMPLES in motionblur3d.frag
 const int kMaxBlurSamples = 64;
+
+// Row-major 3x3 homography helpers.
+
+// Builds the homography that maps the unit square (0,0), (1,0), (1,1), (0,1) to the given quad.
+bool SquareToQuad(const double x[4], const double y[4], double out[9]) {
+  const double dx1 = x[1] - x[2];
+  const double dx2 = x[3] - x[2];
+  const double dx3 = x[0] - x[1] + x[2] - x[3];
+  const double dy1 = y[1] - y[2];
+  const double dy2 = y[3] - y[2];
+  const double dy3 = y[0] - y[1] + y[2] - y[3];
+
+  const double den = (dx1 * dy2) - (dx2 * dy1);
+  if (qAbs(den) < 1e-12) {
+    return false;
+  }
+
+  const double g = ((dx3 * dy2) - (dx2 * dy3)) / den;
+  const double h = ((dx1 * dy3) - (dx3 * dy1)) / den;
+
+  out[0] = x[1] - x[0] + (g * x[1]);
+  out[1] = x[3] - x[0] + (h * x[3]);
+  out[2] = x[0];
+  out[3] = y[1] - y[0] + (g * y[1]);
+  out[4] = y[3] - y[0] + (h * y[3]);
+  out[5] = y[0];
+  out[6] = g;
+  out[7] = h;
+  out[8] = 1.0;
+  return true;
+}
+
+bool Invert3x3(const double m[9], double out[9]) {
+  const double c00 = (m[4] * m[8]) - (m[5] * m[7]);
+  const double c01 = -((m[3] * m[8]) - (m[5] * m[6]));
+  const double c02 = (m[3] * m[7]) - (m[4] * m[6]);
+  const double det = (m[0] * c00) + (m[1] * c01) + (m[2] * c02);
+  if (qAbs(det) < 1e-15) {
+    return false;
+  }
+  const double inv_det = 1.0 / det;
+
+  out[0] = c00 * inv_det;
+  out[1] = ((m[2] * m[7]) - (m[1] * m[8])) * inv_det;
+  out[2] = ((m[1] * m[5]) - (m[2] * m[4])) * inv_det;
+  out[3] = c01 * inv_det;
+  out[4] = ((m[0] * m[8]) - (m[2] * m[6])) * inv_det;
+  out[5] = ((m[2] * m[3]) - (m[0] * m[5])) * inv_det;
+  out[6] = c02 * inv_det;
+  out[7] = ((m[1] * m[6]) - (m[0] * m[7])) * inv_det;
+  out[8] = ((m[0] * m[4]) - (m[1] * m[3])) * inv_det;
+  return true;
+}
+
+void Multiply3x3(const double a[9], const double b[9], double out[9]) {
+  for (int r = 0; r < 3; r++) {
+    for (int c = 0; c < 3; c++) {
+      out[r * 3 + c] = (a[r * 3] * b[c])
+          + (a[r * 3 + 1] * b[3 + c])
+          + (a[r * 3 + 2] * b[6 + c]);
+    }
+  }
+}
+
+void NormalizeHomography(double m[9]) {
+  double scale = 0.0;
+  for (int i = 0; i < 9; i++) {
+    scale = qMax(scale, qAbs(m[i]));
+  }
+  if (scale > 1e-15) {
+    for (int i = 0; i < 9; i++) {
+      m[i] /= scale;
+    }
+  }
+}
+
+bool HomographyIsIdentity(const double m[9]) {
+  // Compare where a few screen points map to; this ignores the arbitrary overall scale of a
+  // homography matrix.
+  const double test_x[5] = { 0.5, 0.25, 0.75, 0.25, 0.75 };
+  const double test_y[5] = { 0.5, 0.25, 0.25, 0.75, 0.75 };
+  for (int i = 0; i < 5; i++) {
+    const double x = m[0] * test_x[i] + m[1] * test_y[i] + m[2];
+    const double y = m[3] * test_x[i] + m[4] * test_y[i] + m[5];
+    const double w = m[6] * test_x[i] + m[7] * test_y[i] + m[8];
+    if (qAbs(w) < 1e-12) {
+      return false;
+    }
+    if (qAbs(x / w - test_x[i]) > 1e-6 || qAbs(y / w - test_y[i]) > 1e-6) {
+      return false;
+    }
+  }
+  return true;
+}
 
 }
 
 ThreeDTransformEffect::ThreeDTransformEffect(Clip* c, const EffectMeta* em) : Effect(c, em) {
   SetFlags(Effect::CoordsFlag);
 
-  // Shader used for the motion blur pass (shared with the default Transform and Shake effects).
-  // The ShaderFlag itself is only set on frames that need the pass, see UpdateMotionBlur().
-  vertPath = "motionblur/motionblur.vert";
-  fragPath = "motionblur/motionblur.frag";
+  // Post-transform shader used for the 3D motion blur pass. The shader flag itself is only set on
+  // frames that need the pass, see UpdateMotionBlur().
+  vertPath = "motionblur/motionblur3d.vert";
+  fragPath = "motionblur/motionblur3d.frag";
 
   EffectRow* position_row = new EffectRow(this, tr("Position"));
 
@@ -94,10 +188,14 @@ void ThreeDTransformEffect::refresh() {
   }
 }
 
-void ThreeDTransformEffect::Project(double timecode, double media_w, double media_h,
-                                    double vertex_x[4], double vertex_y[4],
-                                    double perspective[4]) {
+bool ThreeDTransformEffect::BuildMeshProjection(double timecode, ThreeDMeshProjection* out) {
+  if (out == nullptr) {
+    return false;
+  }
   Clip* c = parent_clip;
+  if (c == nullptr) {
+    return false;
+  }
 
   const double anchor_x_value = anchor_x->GetDoubleAt(timecode);
   const double anchor_y_value = anchor_y->GetDoubleAt(timecode);
@@ -112,9 +210,6 @@ void ThreeDTransformEffect::Project(double timecode, double media_w, double medi
     translate_y = position_y->GetDoubleAt(timecode) - (c->sequence->height / 2.0);
   }
   const double translate_z = position_z->GetDoubleAt(timecode);
-
-  const double half_w = media_w / 2.0;
-  const double half_h = media_h / 2.0;
 
   // Parenting happens here, in scene space. A 3D null contributes its real 3D transform, so its
   // child is actually rotated, moved and scaled in depth instead of being given a flat matrix.
@@ -176,42 +271,84 @@ void ThreeDTransformEffect::Project(double timecode, double media_w, double medi
     }
   }
 
+  for (int i = 0; i < 16; i++) {
+    out->scene[i] = scene[i];
+  }
+
   // A camera layer in the same sequence replaces the effect's own Perspective distance. Clips
   // without a 3D Transform never get here, so a camera only acts on 3D layers.
   Clip* camera_clip = c->sequence != nullptr ? camera::ActiveCamera(c->sequence, qRound(playhead))
                                              : nullptr;
-  CameraEffect* camera = camera::EffectOf(camera_clip);
-  double camera_timecode = 0.0;
-  if (camera != nullptr && camera_clip->sequence != nullptr) {
-    camera_timecode = (qMax(0.0, playhead - double(camera_clip->timeline_in(true)))
-                       + double(camera_clip->clip_in(true))) / camera_clip->sequence->frame_rate;
+  out->camera = camera::EffectOf(camera_clip);
+  out->camera_timecode = 0.0;
+  if (out->camera != nullptr && camera_clip->sequence != nullptr) {
+    out->camera_timecode = (qMax(0.0, playhead - double(camera_clip->timeline_in(true)))
+                            + double(camera_clip->clip_in(true))) / camera_clip->sequence->frame_rate;
   }
 
-  const double own_camera_distance = qMax(1.0, distance_field->GetDoubleAt(timecode));
+  out->own_camera_distance = qMax(1.0, distance_field->GetDoubleAt(timecode));
+  return true;
+}
+
+void ThreeDTransformEffect::ProjectMeshPoint(const ThreeDMeshProjection& projection,
+                                             double x, double y, double z,
+                                             double* out_x, double* out_y, double* out_w) {
+  double scene_x, scene_y, scene_z;
+  mat4_transform_point_3d(projection.scene, x, y, z, &scene_x, &scene_y, &scene_z);
+
+  if (projection.camera != nullptr) {
+    projection.camera->ProjectPoint(projection.camera_timecode, scene_x, scene_y, scene_z,
+                                    out_x, out_y, out_w);
+  } else {
+    // No camera layer: the effect's own perspective, a camera on the Z axis looking at the plane.
+    double denominator = projection.own_camera_distance - scene_z;
+    if (denominator < 1.0) {
+      denominator = 1.0;
+    }
+    const double perspective = projection.own_camera_distance / denominator;
+    *out_x = scene_x * perspective;
+    *out_y = scene_y * perspective;
+    *out_w = perspective;
+  }
+}
+
+void ThreeDTransformEffect::Project(double timecode, double media_w, double media_h,
+                                    double vertex_x[4], double vertex_y[4],
+                                    double perspective[4]) {
+  ThreeDMeshProjection projection;
+  mat4_identity(projection.scene);
+  projection.camera = nullptr;
+  projection.camera_timecode = 0.0;
+  projection.own_camera_distance = 2000.0;
+  BuildMeshProjection(timecode, &projection);
+
+  const double half_w = media_w / 2.0;
+  const double half_h = media_h / 2.0;
 
   // Corner order must match the order compose_sequence() draws them in (clockwise from top left).
   const double corner_x[4] = { -half_w, half_w, half_w, -half_w };
   const double corner_y[4] = { -half_h, -half_h, half_h, half_h };
 
   for (int i = 0; i < 4; i++) {
-    double x, y, z;
-    mat4_transform_point_3d(scene, corner_x[i], corner_y[i], 0.0, &x, &y, &z);
+    ProjectMeshPoint(projection, corner_x[i], corner_y[i], 0.0,
+                     &vertex_x[i], &vertex_y[i], &perspective[i]);
+  }
+}
 
-    if (camera != nullptr) {
-      camera->ProjectPoint(camera_timecode, x, y, z,
-                           &vertex_x[i], &vertex_y[i], &perspective[i]);
-    } else {
-      // No camera layer: the effect's own perspective, a camera on the Z axis looking at the plane.
-      double denominator = own_camera_distance - z;
-      if (denominator < 1.0) {
-        denominator = 1.0;
-      }
-      const double projection = own_camera_distance / denominator;
-      vertex_x[i] = x * projection;
-      vertex_y[i] = y * projection;
-      perspective[i] = projection;
+bool ThreeDTransformEffect::HasExtrudedTextSibling() const {
+  Clip* c = parent_clip;
+  if (c == nullptr) {
+    return false;
+  }
+
+  for (int i=0;i<c->effects.size();i++) {
+    Effect* e = c->effects.at(i).get();
+    if (e != nullptr && e != this && e->IsEnabled() && e->meta != nullptr
+        && e->meta->internal == EFFECT_INTERNAL_EXTRUDED_TEXT) {
+      return true;
     }
   }
+  return false;
 }
 
 void ThreeDTransformEffect::process_coords(double timecode, GLTextureCoords& coords, int) {
@@ -221,6 +358,27 @@ void ThreeDTransformEffect::process_coords(double timecode, GLTextureCoords& coo
   const double media_h = c->media_height();
 
   if (media_w <= 0 || media_h <= 0) {
+    return;
+  }
+
+  if (HasExtrudedTextSibling()) {
+    // Extruded Text builds a real 3D mesh and projects it with this effect's controls itself.
+    // Keep the clip quad flat so the projected image is not transformed a second time, and turn
+    // off the 3D motion-blur pass because it maps the flat clip quad, not the mesh.
+    const int half_w = qRound(media_w / 2.0);
+    const int half_h = qRound(media_h / 2.0);
+    coords.vertexTopLeftX = coords.vertexBottomLeftX = -half_w;
+    coords.vertexTopLeftY = coords.vertexTopRightY = -half_h;
+    coords.vertexTopRightX = coords.vertexBottomRightX = half_w;
+    coords.vertexBottomLeftY = coords.vertexBottomRightY = half_h;
+    coords.textureTopLeftX = coords.textureBottomLeftX = 0.0f;
+    coords.textureTopLeftY = coords.textureTopRightY = 0.0f;
+    coords.textureTopRightX = coords.textureBottomRightX = 1.0f;
+    coords.textureBottomLeftY = coords.textureBottomRightY = 1.0f;
+    coords.textureTopLeftQ = coords.textureTopRightQ = 1.0f;
+    coords.textureBottomRightQ = coords.textureBottomLeftQ = 1.0f;
+    coords.opacity *= float(opacity_field->GetDoubleAt(timecode) * 0.01);
+    SetFlags(Effect::CoordsFlag);
     return;
   }
 
@@ -300,25 +458,39 @@ bool ThreeDTransformEffect::GetTransformMatrix(double timecode, double* matrix) 
   return true;
 }
 
-MotionBlurPose ThreeDTransformEffect::pose_at(double timecode, double media_w, double media_h) {
+bool ThreeDTransformEffect::ProjectiveMatrix(double timecode, double media_w, double media_h,
+                                             double out_matrix[9]) {
+  Clip* c = parent_clip;
+  if (c == nullptr || c->sequence == nullptr) {
+    return false;
+  }
+
+  const double seq_w = c->sequence->width;
+  const double seq_h = c->sequence->height;
+  if (seq_w <= 0 || seq_h <= 0) {
+    return false;
+  }
+
   double vertex_x[4];
   double vertex_y[4];
   double perspective[4];
   Project(timecode, media_w, media_h, vertex_x, vertex_y, perspective);
 
-  const double half_w = media_w / 2.0;
-  const double half_h = media_h / 2.0;
-  const double px[4] = { -half_w, half_w, half_w, -half_w };
-  const double py[4] = { -half_h, -half_h, half_h, half_h };
+  // Normalized sequence coordinates matching the sequence-space render target.
+  double screen_x[4];
+  double screen_y[4];
+  for (int i = 0; i < 4; i++) {
+    screen_x[i] = (vertex_x[i] + (seq_w * 0.5)) / seq_w;
+    screen_y[i] = (vertex_y[i] + (seq_h * 0.5)) / seq_h;
+  }
 
-  // A perspective projection is not affine, so each sample is approximated by the least squares
-  // affine fit of its projected quad (exact for translation, scale and Z rotation).
-  return motionblur::FitAffinePose(px, py, vertex_x, vertex_y);
+  return SquareToQuad(screen_x, screen_y, out_matrix);
 }
 
 void ThreeDTransformEffect::UpdateMotionBlur(double timecode) {
-  blur_matrices_.clear();
-  blur_offsets_.clear();
+  blur_row0_.clear();
+  blur_row1_.clear();
+  blur_row2_.clear();
 
   bool active = false;
 
@@ -328,8 +500,6 @@ void ThreeDTransformEffect::UpdateMotionBlur(double timecode) {
     const double angle = shutter_angle->GetDoubleAt(timecode);
 
     if (angle > 0.0) {
-      // The blur pass runs on the clip's source texture *before* the transform is applied to the
-      // quad, so the motion samples are expressed in media pixels.
       const double media_w = parent_clip->media_width();
       const double media_h = parent_clip->media_height();
 
@@ -340,45 +510,70 @@ void ThreeDTransformEffect::UpdateMotionBlur(double timecode) {
         motionblur::ShutterSampleOffsets(angle, shutter_phase->GetDoubleAt(timecode),
                                          sample_count, sample_times);
 
-        MotionBlurPose p0 = pose_at(timecode, media_w, media_h);
+        // Homography of the current frame: media texture coordinates -> current screen.
+        double current[9];
+        if (ProjectiveMatrix(timecode, media_w, media_h, current)) {
+          bool moving = false;
+          blur_row0_.reserve(sample_times.size());
+          blur_row1_.reserve(sample_times.size());
+          blur_row2_.reserve(sample_times.size());
 
-        QVector<MotionBlurPose> poses;
-        poses.reserve(sample_times.size());
-        for (int i=0;i<sample_times.size();i++) {
-          poses.append(pose_at(timecode + sample_times.at(i) / seq->frame_rate, media_w, media_h));
+          for (int i=0;i<sample_times.size();i++) {
+            double sample[9];
+            double sample_inv[9];
+            double map[9] = {0,0,0, 0,0,0, 0,0,0};
+
+            // For the output screen position s at the sample time, the source point is
+            // sample^-1(s). Its position in the current transformed result is
+            // current(sample^-1(s)), so the shader samples the current result through
+            // current * sample^-1. This keeps rotation and perspective exact.
+            if (ProjectiveMatrix(timecode + sample_times.at(i) / seq->frame_rate,
+                                 media_w, media_h, sample)
+                && Invert3x3(sample, sample_inv)) {
+              Multiply3x3(current, sample_inv, map);
+              NormalizeHomography(map);
+              if (!HomographyIsIdentity(map)) {
+                moving = true;
+              }
+            }
+
+            blur_row0_.append(QVector3D(float(map[0]), float(map[1]), float(map[2])));
+            blur_row1_.append(QVector3D(float(map[3]), float(map[4]), float(map[5])));
+            blur_row2_.append(QVector3D(float(map[6]), float(map[7]), float(map[8])));
+          }
+
+          active = moving && !sample_times.isEmpty();
+
+          // Evaluating fields stores the result in each field's persistent data, so finish on the
+          // real timecode to leave the UI showing the right values.
+          double restore[9];
+          (void) ProjectiveMatrix(timecode, media_w, media_h, restore);
         }
-
-        // Parenting is already part of Project() (the 3D chain is composed in scene space), so the
-        // samples above already follow an animated parent. Folding a parent pose in again would
-        // apply the parent twice.
-        active = motionblur::BuildSamples(p0, poses, media_w, media_h, blur_matrices_, blur_offsets_);
-
-        // Evaluating fields stores the result in each field's persistent data, so finish on the
-        // real timecode to leave the UI showing the right values.
-        (void) pose_at(timecode, media_w, media_h);
       }
     }
   }
 
   if (!active) {
-    blur_matrices_.clear();
-    blur_offsets_.clear();
+    blur_row0_.clear();
+    blur_row1_.clear();
+    blur_row2_.clear();
   }
 
-  // The pass has to run after the rest of the effect chain: on generator clips (titles, solids) the
-  // source texture doesn't exist until a later effect has produced it.
-  SetFlags(active ? (Effect::CoordsFlag | Effect::PostShaderFlag) : Effect::CoordsFlag);
+  // The pass runs after the clip has been drawn with its 3D projection, in sequence space, so it
+  // can sample the transformed result instead of the source plane.
+  SetFlags(active ? (Effect::CoordsFlag | Effect::PostTransformShaderFlag) : Effect::CoordsFlag);
 }
 
 void ThreeDTransformEffect::process_shader(double timecode, GLTextureCoords& coords, int iteration) {
   // resolution, time and every field's uniform
   Effect::process_shader(timecode, coords, iteration);
 
-  const int count = blur_matrices_.size();
+  const int count = blur_row0_.size();
   glslProgram->setUniformValue("mbCount", count);
   if (count > 0) {
-    glslProgram->setUniformValueArray("mbMat", blur_matrices_.constData(), count);
-    glslProgram->setUniformValueArray("mbOff", blur_offsets_.constData(), count);
+    glslProgram->setUniformValueArray("mbRow0", blur_row0_.constData(), count);
+    glslProgram->setUniformValueArray("mbRow1", blur_row1_.constData(), count);
+    glslProgram->setUniformValueArray("mbRow2", blur_row2_.constData(), count);
   }
 }
 

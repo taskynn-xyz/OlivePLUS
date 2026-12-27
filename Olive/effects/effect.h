@@ -140,6 +140,7 @@ enum EffectInternal {
   EFFECT_INTERNAL_SHAPE,
   EFFECT_INTERNAL_CAMERA,
   EFFECT_INTERNAL_OFX,
+  EFFECT_INTERNAL_EXTRUDED_TEXT,
   EFFECT_INTERNAL_COUNT
 };
 
@@ -214,6 +215,15 @@ public:
 
   virtual void refresh();
 
+  /**
+   * @brief True if state outside this effect's own fields changed and requires a redraw
+   *
+   * Generators whose output follows another effect (for example Extruded Text uses its clip's
+   * 3D Transform) override this so process_superimpose() redraws when that outside state moves,
+   * even when none of the generator's own fields changed.
+   */
+  virtual bool HasExternalChange(double timecode);
+
   virtual EffectPtr copy(Clip* c);
   void copy_field_keyframes(EffectPtr e);
 
@@ -246,7 +256,12 @@ public:
     // CPU image effect driven by an OFX plug-in. The compositor reads the clip's current texture
     // back, runs the plug-in and uploads the result (see process_ofx_effect() in
     // rendering/renderfunctions.cpp).
-    OfxFlag           = 0x20
+    OfxFlag           = 0x20,
+
+    // Run the shader pass after the clip has been drawn with its transform, in sequence space.
+    // 3D Transform's motion blur uses this so it samples the transformed result (including
+    // rotation and perspective) instead of the source plane.
+    PostTransformShaderFlag = 0x40
   };
   int Flags();
   void SetFlags(int flags);

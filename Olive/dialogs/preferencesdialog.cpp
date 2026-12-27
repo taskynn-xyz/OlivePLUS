@@ -26,6 +26,8 @@
 #include <QHBoxLayout>
 #include <QListWidget>
 #include <QStackedWidget>
+#include <QScrollArea>
+#include <QFrame>
 #include <QPainter>
 #include <QPainterPath>
 #include <QLineEdit>
@@ -174,7 +176,8 @@ QString KeySequenceEditor::export_shortcut() {
 PreferencesDialog::PreferencesDialog(QWidget *parent) :
   QDialog(parent),
   theme_preview_(nullptr),
-  original_style_(olive::CurrentConfig.style)
+  original_style_(olive::CurrentConfig.style),
+  ui_scale_spinbox(nullptr)
 {
   setWindowTitle(tr("Preferences"));
   setSizeGripEnabled(true);
@@ -324,6 +327,8 @@ void PreferencesDialog::accept() {
       || olive::CurrentConfig.thumbnail_resolution != thumbnail_res_spinbox->value()
       || olive::CurrentConfig.waveform_resolution != waveform_res_spinbox->value()
       || olive::CurrentConfig.css_path != custom_css_fn->text()
+      || (ui_scale_spinbox != nullptr
+          && olive::CurrentConfig.ui_scale_percent != ui_scale_spinbox->value())
       || style_needs_restart) {
 
     // any changes to these settings will require a restart - ask the user if we should do one now or later
@@ -365,6 +370,9 @@ void PreferencesDialog::accept() {
 
   // save settings from UI to backend
   olive::CurrentConfig.css_path = custom_css_fn->text();
+  if (ui_scale_spinbox != nullptr) {
+    olive::CurrentConfig.ui_scale_percent = ui_scale_spinbox->value();
+  }
   olive::CurrentConfig.recording_mode = recordingComboBox->currentIndex() + 1;
   olive::CurrentConfig.img_seq_formats = imgSeqFormatEdit->text();
   olive::CurrentConfig.upcoming_queue_size = upcoming_queue_spinbox->value();
@@ -647,15 +655,25 @@ void PreferencesDialog::edit_default_sequence_settings()
 }
 
 void PreferencesDialog::setup_ui() {
+  // Every settings page uses the same paddings: 18px around the page, 28px of blank
+  // space at the end, and a fixed 10px gap between setting rows inside each group.
+  const int page_margin = 18;
+  const int page_bottom_margin = 28;
+  const int row_spacing = 10;
+  const int group_margin_h = 12;
+  const int group_margin_top = 16;
+  const int group_margin_bottom = 12;
+  const int group_spacing = 10;
+
   QVBoxLayout* verticalLayout = new QVBoxLayout(this);
-  verticalLayout->setContentsMargins(12, 12, 12, 12);
-  verticalLayout->setSpacing(10);
+  verticalLayout->setContentsMargins(14, 14, 14, 14);
+  verticalLayout->setSpacing(12);
 
   QHBoxLayout* content_layout = new QHBoxLayout();
-  content_layout->setSpacing(14);
+  content_layout->setSpacing(16);
 
   QVBoxLayout* nav_layout = new QVBoxLayout();
-  nav_layout->setSpacing(4);
+  nav_layout->setSpacing(6);
 
   QLabel* nav_title = new QLabel(tr("Settings"), this);
   nav_title->setObjectName("settingsNavTitle");
@@ -663,7 +681,7 @@ void PreferencesDialog::setup_ui() {
 
   QListWidget* settings_nav = new QListWidget(this);
   settings_nav->setObjectName("settingsNav");
-  settings_nav->setFixedWidth(176);
+  settings_nav->setFixedWidth(180);
   nav_layout->addWidget(settings_nav, 1);
   content_layout->addLayout(nav_layout);
 
@@ -672,9 +690,34 @@ void PreferencesDialog::setup_ui() {
 
   connect(settings_nav, SIGNAL(currentRowChanged(int)), settings_stack, SLOT(setCurrentIndex(int)));
 
-  auto add_page = [&](QWidget* page, const QString& title) {
-    settings_stack->addWidget(page);
+  auto add_page = [&](QWidget* page, const QString& title, bool scrollable = true) {
+    if (scrollable) {
+      QScrollArea* scroll = new QScrollArea(this);
+      scroll->setWidgetResizable(true);
+      scroll->setFrameShape(QFrame::NoFrame);
+      scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+      scroll->setWidget(page);
+      settings_stack->addWidget(scroll);
+    } else {
+      settings_stack->addWidget(page);
+    }
     new QListWidgetItem(title, settings_nav);
+  };
+
+  auto setup_page_layout = [&](QBoxLayout* layout) {
+    layout->setContentsMargins(page_margin, page_margin, page_margin, page_bottom_margin);
+    layout->setSpacing(14);
+  };
+
+  auto setup_group_layout = [&](QGridLayout* layout) {
+    layout->setContentsMargins(group_margin_h, group_margin_top, group_margin_h, group_margin_bottom);
+    layout->setHorizontalSpacing(12);
+    layout->setVerticalSpacing(group_spacing);
+  };
+
+  auto setup_group_box_layout = [&](QVBoxLayout* layout) {
+    layout->setContentsMargins(group_margin_h, group_margin_top, group_margin_h, group_margin_bottom);
+    layout->setSpacing(group_spacing);
   };
 
   // row counter used to ease adding new rows
@@ -683,6 +726,9 @@ void PreferencesDialog::setup_ui() {
   // General
   QWidget* general_tab = new QWidget(this);
   QGridLayout* general_layout = new QGridLayout(general_tab);
+  general_layout->setContentsMargins(page_margin, page_margin, page_margin, page_bottom_margin);
+  general_layout->setHorizontalSpacing(12);
+  general_layout->setVerticalSpacing(row_spacing);
 
   // General -> Language
   general_layout->addWidget(new QLabel(tr("Language:")), row, 0);
@@ -825,92 +871,95 @@ void PreferencesDialog::setup_ui() {
   // General -> Default Sequence Settings
   QPushButton* default_sequence_settings = new QPushButton(tr("Default Sequence Settings"));
   connect(default_sequence_settings, SIGNAL(clicked(bool)), this, SLOT(edit_default_sequence_settings()));
-  general_layout->addWidget(default_sequence_settings);
+  general_layout->addWidget(default_sequence_settings, row, 0, 1, 2);
+  row++;
+  general_layout->setRowStretch(row, 1);
 
   add_page(general_tab, tr("General"));
 
   // Behavior
   QWidget* behavior_tab = new QWidget(this);
+  QVBoxLayout* behavior_tab_layout = new QVBoxLayout(behavior_tab);
+  setup_page_layout(behavior_tab_layout);
   add_page(behavior_tab, tr("Behavior"));
-
-  ColumnedGridLayout* behavior_tab_layout = new ColumnedGridLayout(behavior_tab, 2);
 
   QCheckBox* add_default_effects_to_clips = new QCheckBox(tr("Add Default Effects to New Clips"));
   AddBoolPair(add_default_effects_to_clips, &olive::CurrentConfig.add_default_effects_to_clips);
-  behavior_tab_layout->Add(add_default_effects_to_clips);
+  behavior_tab_layout->addWidget(add_default_effects_to_clips);
 
   QCheckBox* auto_seek_to_beginning = new QCheckBox(tr("Automatically Seek to the Beginning When Playing at the End of a Sequence"));
   AddBoolPair(auto_seek_to_beginning, &olive::CurrentConfig.auto_seek_to_beginning);
-  behavior_tab_layout->Add(auto_seek_to_beginning);
+  behavior_tab_layout->addWidget(auto_seek_to_beginning);
 
   QCheckBox* selecting_also_seeks = new QCheckBox(tr("Selecting Also Seeks"));
   AddBoolPair(selecting_also_seeks, &olive::CurrentConfig.select_also_seeks);
-  behavior_tab_layout->Add(selecting_also_seeks);
+  behavior_tab_layout->addWidget(selecting_also_seeks);
 
   QCheckBox* edit_tool_also_seeks = new QCheckBox(tr("Edit Tool Also Seeks"));
   AddBoolPair(edit_tool_also_seeks, &olive::CurrentConfig.edit_tool_also_seeks);
-  behavior_tab_layout->Add(edit_tool_also_seeks);
+  behavior_tab_layout->addWidget(edit_tool_also_seeks);
 
   QCheckBox* edit_tool_selects_links = new QCheckBox(tr("Edit Tool Selects Links"));
   AddBoolPair(edit_tool_selects_links, &olive::CurrentConfig.edit_tool_selects_links);
-  behavior_tab_layout->Add(edit_tool_selects_links);
+  behavior_tab_layout->addWidget(edit_tool_selects_links);
 
   QCheckBox* seek_also_selects = new QCheckBox(tr("Seek Also Selects"));
   AddBoolPair(seek_also_selects, &olive::CurrentConfig.seek_also_selects);
-  behavior_tab_layout->Add(seek_also_selects);
+  behavior_tab_layout->addWidget(seek_also_selects);
 
   QCheckBox* seek_to_end_of_pastes = new QCheckBox(tr("Seek to the End of Pastes"));
   AddBoolPair(seek_to_end_of_pastes, &olive::CurrentConfig.paste_seeks);
-  behavior_tab_layout->Add(seek_to_end_of_pastes);
+  behavior_tab_layout->addWidget(seek_to_end_of_pastes);
 
   QCheckBox* scroll_wheel_zooms = new QCheckBox(tr("Scroll Wheel Zooms"));
   scroll_wheel_zooms->setToolTip(tr("Hold CTRL to toggle this setting"));
   AddBoolPair(scroll_wheel_zooms, &olive::CurrentConfig.scroll_zooms);
-  behavior_tab_layout->Add(scroll_wheel_zooms);
+  behavior_tab_layout->addWidget(scroll_wheel_zooms);
 
   QCheckBox* invert_timeline_scroll_axes = new QCheckBox(tr("Invert Timeline Scroll Axes"));
   AddBoolPair(invert_timeline_scroll_axes, &olive::CurrentConfig.invert_timeline_scroll_axes);
-  behavior_tab_layout->Add(invert_timeline_scroll_axes);
+  behavior_tab_layout->addWidget(invert_timeline_scroll_axes);
 
   QCheckBox* enable_drag_files_to_timeline = new QCheckBox(tr("Enable Drag Files to Timeline"));
   AddBoolPair(enable_drag_files_to_timeline, &olive::CurrentConfig.enable_drag_files_to_timeline);
-  behavior_tab_layout->Add(enable_drag_files_to_timeline);
+  behavior_tab_layout->addWidget(enable_drag_files_to_timeline);
 
   QCheckBox* autoscale_by_default = new QCheckBox(tr("Auto-Scale By Default"));
   AddBoolPair(autoscale_by_default, &olive::CurrentConfig.autoscale_by_default);
-  behavior_tab_layout->Add(autoscale_by_default);
+  behavior_tab_layout->addWidget(autoscale_by_default);
 
   QCheckBox* enable_seek_to_import = new QCheckBox(tr("Auto-Seek to Imported Clips"));
   AddBoolPair(enable_seek_to_import, &olive::CurrentConfig.enable_seek_to_import);
-  behavior_tab_layout->Add(enable_seek_to_import);
+  behavior_tab_layout->addWidget(enable_seek_to_import);
 
   QCheckBox* enable_audio_scrubbing = new QCheckBox(tr("Audio Scrubbing"));
   AddBoolPair(enable_audio_scrubbing, &olive::CurrentConfig.enable_audio_scrubbing);
-  behavior_tab_layout->Add(enable_audio_scrubbing);
+  behavior_tab_layout->addWidget(enable_audio_scrubbing);
 
   QCheckBox* enable_drop_on_media_to_replace = new QCheckBox(tr("Drop Files on Media to Replace"));
   AddBoolPair(enable_drop_on_media_to_replace, &olive::CurrentConfig.drop_on_media_to_replace);
-  behavior_tab_layout->Add(enable_drop_on_media_to_replace);
+  behavior_tab_layout->addWidget(enable_drop_on_media_to_replace);
 
   QCheckBox* enable_hover_focus = new QCheckBox(tr("Enable Hover Focus"));
   AddBoolPair(enable_hover_focus, &olive::CurrentConfig.hover_focus);
-  behavior_tab_layout->Add(enable_hover_focus);
+  behavior_tab_layout->addWidget(enable_hover_focus);
 
   QCheckBox* set_name_and_marker = new QCheckBox(tr("Ask For Name When Setting Marker"));
   AddBoolPair(set_name_and_marker, &olive::CurrentConfig.set_name_with_marker);
-  behavior_tab_layout->Add(set_name_and_marker);
+  behavior_tab_layout->addWidget(set_name_and_marker);
+  behavior_tab_layout->addStretch(1);
 
   // Appearance
   QWidget* appearance_tab = new QWidget(this);
   add_page(appearance_tab, tr("Appearance"));
 
   QVBoxLayout* appearance_layout = new QVBoxLayout(appearance_tab);
-  appearance_layout->setSpacing(12);
+  setup_page_layout(appearance_layout);
 
   // Appearance -> Colorway
   QGroupBox* colorway_group = new QGroupBox(tr("Colorway"), appearance_tab);
   QVBoxLayout* colorway_layout = new QVBoxLayout(colorway_group);
-  colorway_layout->setSpacing(8);
+  setup_group_box_layout(colorway_layout);
 
   ui_style = new QComboBox(colorway_group);
   const QVector<olive::styling::Style> colorways = olive::styling::ColorwayStyles();
@@ -942,6 +991,7 @@ void PreferencesDialog::setup_ui() {
   // Appearance -> Interface
   QGroupBox* interface_group = new QGroupBox(tr("Interface"), appearance_tab);
   QGridLayout* interface_layout = new QGridLayout(interface_group);
+  setup_group_layout(interface_layout);
   row = 0;
 
 #ifdef Q_OS_WIN
@@ -970,11 +1020,21 @@ void PreferencesDialog::setup_ui() {
   css_hint->setWordWrap(true);
   interface_layout->addWidget(css_hint, row, 0, 1, 3);
 
+  row++;
+  interface_layout->addWidget(new QLabel(tr("UI Scale:"), interface_group), row, 0);
+  ui_scale_spinbox = new QSpinBox(interface_group);
+  ui_scale_spinbox->setRange(75, 150);
+  ui_scale_spinbox->setValue(olive::CurrentConfig.ui_scale_percent);
+  ui_scale_spinbox->setSuffix(tr("%"));
+  ui_scale_spinbox->setToolTip(tr("Scales the entire interface, including text, buttons and panels. Restart OlivePLUS to apply."));
+  interface_layout->addWidget(ui_scale_spinbox, row, 1);
+
   appearance_layout->addWidget(interface_group);
 
   // Appearance -> Effects
   QGroupBox* effects_group = new QGroupBox(tr("Effect Controls"), appearance_tab);
   QGridLayout* effects_layout = new QGridLayout(effects_group);
+  setup_group_layout(effects_layout);
   effects_layout->addWidget(new QLabel(tr("Effect Textbox Lines:"), effects_group), 0, 0);
 
   effect_textbox_lines_field = new QSpinBox(effects_group);
@@ -990,11 +1050,12 @@ void PreferencesDialog::setup_ui() {
   add_page(animations_tab, tr("Animations"));
 
   QVBoxLayout* animations_layout = new QVBoxLayout(animations_tab);
-  animations_layout->setSpacing(12);
+  setup_page_layout(animations_layout);
 
   // Animations -> UI Motion
   QGroupBox* motion_group = new QGroupBox(tr("UI Motion"), animations_tab);
   QGridLayout* motion_layout = new QGridLayout(motion_group);
+  setup_group_layout(motion_layout);
   int motion_row = 0;
 
   QCheckBox* enable_ui_animations = new QCheckBox(tr("Enable UI Animations"), motion_group);
@@ -1032,6 +1093,7 @@ void PreferencesDialog::setup_ui() {
   // Animations -> Scrolling and Zooming
   QGroupBox* scroll_group = new QGroupBox(tr("Scrolling and Zooming"), animations_tab);
   QGridLayout* scroll_layout = new QGridLayout(scroll_group);
+  setup_group_layout(scroll_layout);
   int scroll_row = 0;
 
   QCheckBox* enable_smooth_scrolling = new QCheckBox(tr("Smooth Scrolling"), scroll_group);
@@ -1057,8 +1119,6 @@ void PreferencesDialog::setup_ui() {
   scroll_wheel_sensitivity_spinbox->setValue(olive::CurrentConfig.scroll_wheel_sensitivity);
   scroll_wheel_sensitivity_spinbox->setToolTip(tr("How far one wheel step scrolls."));
   scroll_layout->addWidget(scroll_wheel_sensitivity_spinbox, scroll_row++, 1, 1, 2);
-
-  scroll_layout->addItem(new QSpacerItem(0, 4, QSizePolicy::Minimum, QSizePolicy::Fixed), scroll_row++, 0, 1, 3);
 
   QCheckBox* enable_smooth_zooming = new QCheckBox(tr("Smooth Zooming"), scroll_group);
   enable_smooth_zooming->setToolTip(tr("Ease wheel zooming in the timeline, viewers, effect keyframes and graph editor."));
@@ -1100,11 +1160,13 @@ void PreferencesDialog::setup_ui() {
   // Playback
   QWidget* playback_tab = new QWidget(this);
   QVBoxLayout* playback_tab_layout = new QVBoxLayout(playback_tab);
+  setup_page_layout(playback_tab_layout);
 
   // Playback -> Memory Usage
   QGroupBox* memory_usage_group = new QGroupBox(playback_tab);
   memory_usage_group->setTitle(tr("Memory Usage"));
   QGridLayout* memory_usage_layout = new QGridLayout(memory_usage_group);
+  setup_group_layout(memory_usage_layout);
   memory_usage_layout->addWidget(new QLabel(tr("Upcoming Frame Queue:"), playback_tab), 0, 0);
   upcoming_queue_spinbox = new QDoubleSpinBox(playback_tab);
   upcoming_queue_spinbox->setValue(olive::CurrentConfig.upcoming_queue_size);
@@ -1129,6 +1191,7 @@ void PreferencesDialog::setup_ui() {
   QGroupBox* playback_cache_group = new QGroupBox(playback_tab);
   playback_cache_group->setTitle(tr("Playback Cache"));
   QGridLayout* playback_cache_layout = new QGridLayout(playback_cache_group);
+  setup_group_layout(playback_cache_layout);
 
   QLabel* playback_cache_info = new QLabel(tr("Preview frames are cached automatically as they render."), playback_tab);
   playback_cache_info->setWordWrap(true);
@@ -1147,6 +1210,7 @@ void PreferencesDialog::setup_ui() {
   playback_cache_layout->addWidget(playback_cache_disk_spinbox, 2, 1);
 
   playback_tab_layout->addWidget(playback_cache_group);
+  playback_tab_layout->addStretch(1);
 
   add_page(playback_tab, tr("Playback"));
 
@@ -1154,6 +1218,9 @@ void PreferencesDialog::setup_ui() {
   QWidget* audio_tab = new QWidget(this);
 
   QGridLayout* audio_tab_layout = new QGridLayout(audio_tab);
+  audio_tab_layout->setContentsMargins(page_margin, page_margin, page_margin, page_bottom_margin);
+  audio_tab_layout->setHorizontalSpacing(12);
+  audio_tab_layout->setVerticalSpacing(row_spacing);
 
   row = 0;
 
@@ -1230,6 +1297,7 @@ void PreferencesDialog::setup_ui() {
   audio_tab_layout->addWidget(recordingComboBox, row, 1);
 
   row++;
+  audio_tab_layout->setRowStretch(row, 1);
 
   add_page(audio_tab, tr("Audio"));
 
@@ -1237,6 +1305,7 @@ void PreferencesDialog::setup_ui() {
   QWidget* shortcut_tab = new QWidget(this);
 
   QVBoxLayout* shortcut_layout = new QVBoxLayout(shortcut_tab);
+  setup_page_layout(shortcut_layout);
 
   QLineEdit* key_search_line = new QLineEdit(shortcut_tab);
   key_search_line->setPlaceholderText(tr("Search for action or shortcut"));
@@ -1272,7 +1341,7 @@ void PreferencesDialog::setup_ui() {
 
   shortcut_layout->addLayout(reset_shortcut_layout);
 
-  add_page(shortcut_tab, tr("Keyboard"));
+  add_page(shortcut_tab, tr("Keyboard"), false);
 
   settings_nav->setCurrentRow(0);
   verticalLayout->addLayout(content_layout, 1);

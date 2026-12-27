@@ -24,7 +24,10 @@
 #include <QWidget>
 #include <QPainter>
 
+#include "effects/keyframe.h"
 #include "ui/effectui.h"
+
+class QKeyEvent;
 
 class Clip;
 class Effect;
@@ -41,6 +44,8 @@ public:
   void SetEffects(const QVector<EffectUI*>& open_effects);
 
   void delete_selected_keyframes();
+  void copy_selected_keyframes(bool cut);
+  void paste_keyframes();
   void zoom_by(double factor, int anchor_x = -1);
 
   TimelineHeader* header;
@@ -56,12 +61,14 @@ public slots:
 private:
   QVector<EffectUI*> open_effects_;
 
-  QVector<EffectField*> selected_fields;
+    QVector<EffectField*> selected_fields;
   QVector<int> selected_keyframes;
   QVector<int> rowY;
   QVector<EffectRow*> rows;
   QVector<long> old_key_vals;
+
   void mousePressEvent(QMouseEvent* event);
+
   void mouseMoveEvent(QMouseEvent* event);
   void mouseReleaseEvent(QMouseEvent *event);
   void paintEvent(QPaintEvent *event);

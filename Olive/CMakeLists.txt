@@ -188,6 +188,8 @@ set(OLIVE_SOURCES
   effects/internal/textrender.h
   effects/internal/titleeffect.cpp
   effects/internal/titleeffect.h
+  effects/internal/extrudedtexteffect.cpp
+  effects/internal/extrudedtexteffect.h
   effects/internal/shakeeffect.cpp
   effects/internal/shakeeffect.h
   effects/internal/shapeeffect.cpp

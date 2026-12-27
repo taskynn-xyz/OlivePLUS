@@ -22,6 +22,10 @@
 #define OFXEFFECT_H
 
 #include <cstdint>
+#include <map>
+#include <vector>
+
+#include <QMutex>
 
 #include "effects/effect.h"
 #include "ofxhost.h"
@@ -63,7 +67,8 @@ public:
    */
   bool ProcessFrame(double timecode, int width, int height,
                     int project_width, int project_height, double fps,
-                    const uint8_t* input_topdown, uint8_t* output_topdown, bool has_input);
+                    const uint8_t* input_topdown, uint8_t* output_topdown, bool has_input,
+                    long playhead = -1);
 
   /**
    * @brief Run one frame through the OFX plugin using OpenGL textures
@@ -73,7 +78,7 @@ public:
    */
   bool ProcessFrameGL(double timecode, int width, int height,
                       int project_width, int project_height, double fps,
-                      unsigned int input_texture, bool has_input);
+                      unsigned int input_texture, bool has_input, long playhead = -1);
 
   /**
    * @brief Upload the rendered RGBA8 frame into the OpenGL texture returned by OutputTextureId()
@@ -85,6 +90,12 @@ public:
   void evaluate_param(int param_index, double time_frames, double* d, int* i, std::string* s);
   int param_key_count(int param_index);
   double param_key_time(int param_index, int key_index);
+  void on_plugin_param_changed(int param_index, double time_frames,
+                               const double* d, const int* i, const char* s);
+
+  // called by the OFX host when a temporal plug-in fetches a source frame at another time
+  bool provide_source_frame(double time_frames, int width, int height,
+                            std::vector<unsigned char>& rgba_topdown);
 
 private:
   enum BindingKind {
@@ -112,6 +123,13 @@ private:
   };
 
   bool EnsureInstance(int width, int height, int project_width, int project_height, double fps);
+  bool EnsureEditorInstance(double* timecode);
+  void RegisterCallbacks();
+  void PressButton(int param_index);
+  void OpenPluginWindow();
+  void apply_plugin_param_change(int param_index, double time_frames,
+                                 double d0, double d1, double d2, double d3,
+                                 int i0, int i1, int i2, int i3, const QString& s);
   bool EnsureOutputTexture(int width, int height);
   void build_rows();
   EffectRow* make_row(const QString& label, const OfxParamInfo& p);
@@ -130,11 +148,17 @@ private:
   int inst_project_width_;
   int inst_project_height_;
   double inst_fps_;
-  QMutex mutex_;
+  QRecursiveMutex mutex_;
   QVector<Binding> bindings_;
   QOpenGLTexture* out_tex_;
   int out_tex_width_;
   int out_tex_height_;
+
+  // per-render state for temporal source frame requests
+  long render_playhead_;
+  double render_time_frames_;
+  QMutex frame_fetch_mutex_;
+  std::map<long, std::vector<unsigned char> > frame_cache_;
 };
 
 #endif // OFXEFFECT_H

@@ -1909,6 +1909,11 @@ void Timeline::add_btn_click() {
   titleMenuItem->setData(ADD_OBJ_TITLE);
   add_menu.addAction(titleMenuItem);
 
+  QAction* extrudedTextMenuItem = new QAction(&add_menu);
+  extrudedTextMenuItem->setText(tr("Extruded Text..."));
+  extrudedTextMenuItem->setData(ADD_OBJ_EXTRUDED_TEXT);
+  add_menu.addAction(extrudedTextMenuItem);
+
   QAction* solidMenuItem = new QAction(&add_menu);
   solidMenuItem->setText(tr("Solid Color..."));
   solidMenuItem->setData(ADD_OBJ_SOLID);
@@ -2273,9 +2278,3 @@ void Timeline::set_tool() {
   }
 }
 
-void olive::timeline::MultiplyTrackSizesByDPI()
-{
-  kTrackDefaultHeight *= QApplication::desktop()->devicePixelRatio();
-  kTrackMinHeight *= QApplication::desktop()->devicePixelRatio();
-  kTrackHeightIncrement *= QApplication::desktop()->devicePixelRatio();
-}

@@ -86,7 +86,8 @@ bool effect_runs_after_transform(Effect* e) {
       && !(flags & (Effect::CoordsFlag
                     | Effect::SuperimposeFlag
                     | Effect::ImageFlag
-                    | Effect::PostShaderFlag));
+                    | Effect::PostShaderFlag
+                    | Effect::PostTransformShaderFlag));
 }
 
 // Like get_timecode(), but accepts a fractional playhead so motion blur can evaluate a parent
@@ -321,7 +322,8 @@ GLuint draw_clip(QOpenGLFramebufferObject* fbo, GLuint texture, bool clear) {
 // directly on textures with no CPU readback. Other plug-ins use the CPU path: the texture is drawn
 // into a temporary framebuffer and read back, the plug-in renders a new frame on the CPU and the
 // result is uploaded into a texture that becomes the new composite_texture.
-static void process_ofx_effect(Clip* c, Effect* e, double timecode, GLuint& composite_texture,
+static void process_ofx_effect(Clip* c, Effect* e, double timecode, long playhead,
+                               GLuint& composite_texture,
                                int space_width = 0, int space_height = 0) {
   OfxEffect* ofx = dynamic_cast<OfxEffect*>(e);
   if (ofx == nullptr || !ofx->IsValid()) return;
@@ -357,7 +359,7 @@ static void process_ofx_effect(Clip* c, Effect* e, double timecode, GLuint& comp
   // the plug-in has a CPU renderer, the existing CPU path below acts as a fallback.
   if (ofx->SupportsOpenGL() && QOpenGLContext::currentContext() != nullptr) {
     if (ofx->ProcessFrameGL(timecode, width, height, project_width, project_height, fps,
-                            has_input ? composite_texture : 0, has_input)) {
+                            has_input ? composite_texture : 0, has_input, playhead)) {
       const GLuint tex = ofx->OutputTextureId();
       if (tex != 0) {
         composite_texture = tex;
@@ -393,7 +395,7 @@ static void process_ofx_effect(Clip* c, Effect* e, double timecode, GLuint& comp
 
   std::vector<unsigned char> out_buf(size_t(width) * size_t(height) * 4);
   if (!ofx->ProcessFrame(timecode, width, height, project_width, project_height, fps,
-                         has_input ? in_buf.data() : nullptr, out_buf.data(), has_input)) {
+                         has_input ? in_buf.data() : nullptr, out_buf.data(), has_input, playhead)) {
     return;
   }
 
@@ -406,6 +408,7 @@ static void process_ofx_effect(Clip* c, Effect* e, double timecode, GLuint& comp
 void process_effect(Clip* c,
                     Effect* e,
                     double timecode,
+                    long playhead,
                     GLTextureCoords& coords,
                     GLuint& composite_texture,
                     bool& fbo_switcher,
@@ -413,7 +416,7 @@ void process_effect(Clip* c,
                     int data) {
   if (e->IsEnabled()) {
     if (e->Flags() & Effect::OfxFlag) {
-      process_ofx_effect(c, e, timecode, composite_texture);
+      process_ofx_effect(c, e, timecode, playhead, composite_texture);
     }
     if (e->Flags() & Effect::CoordsFlag) {
       e->process_coords(timecode, coords, data);
@@ -809,7 +812,7 @@ GLuint olive::rendering::compose_sequence(ComposeSequenceParams &params) {
               // Held back until the clip has been drawn with its Transform / 3D Transform applied
               // (see the post-transform pass below).
             } else {
-              process_effect(c, e, timecode, coords, textureID, fbo_switcher, params.texture_failed, kTransitionNone);
+              process_effect(c, e, timecode, playhead, coords, textureID, fbo_switcher, params.texture_failed, kTransitionNone);
             }
 
           }
@@ -818,7 +821,7 @@ GLuint olive::rendering::compose_sequence(ComposeSequenceParams &params) {
           if (!is_null_layer && c->opening_transition != nullptr) {
             int transition_progress = playhead - c->timeline_in(true);
             if (transition_progress < c->opening_transition->get_length()) {
-              process_effect(c, c->opening_transition.get(), double(transition_progress)/double(c->opening_transition->get_length()), coords, textureID, fbo_switcher, params.texture_failed, kTransitionOpening);
+              process_effect(c, c->opening_transition.get(), double(transition_progress)/double(c->opening_transition->get_length()), playhead, coords, textureID, fbo_switcher, params.texture_failed, kTransitionOpening);
             }
           }
 
@@ -826,7 +829,7 @@ GLuint olive::rendering::compose_sequence(ComposeSequenceParams &params) {
           if (!is_null_layer && c->closing_transition != nullptr) {
             int transition_progress = playhead - (c->timeline_out(true) - c->closing_transition->get_length());
             if (transition_progress >= 0 && transition_progress < c->closing_transition->get_length()) {
-              process_effect(c, c->closing_transition.get(), double(transition_progress)/double(c->closing_transition->get_length()), coords, textureID, fbo_switcher, params.texture_failed, kTransitionClosing);
+              process_effect(c, c->closing_transition.get(), double(transition_progress)/double(c->closing_transition->get_length()), playhead, coords, textureID, fbo_switcher, params.texture_failed, kTransitionClosing);
             }
           }
 
@@ -952,9 +955,89 @@ GLuint olive::rendering::compose_sequence(ComposeSequenceParams &params) {
             GLuint clip_layer_tex = backend_tex_1;
             GLuint clip_layer_buf = back_buffer_1;
 
+            // Effects flagged PostTransformShaderFlag run after the clip has been drawn with its
+            // transform. 3D Transform motion blur uses this: its shader samples the transformed
+            // result in sequence space through a projective homography per shutter sample, so
+            // rotation and perspective are blurred instead of only the source plane.
+            if (olive::CurrentRuntimeConfig.shaders_are_enabled) {
+              bool has_post_transform = false;
+              for (int j=0;j<c->effects.size();j++) {
+                Effect* e = c->effects.at(j).get();
+                if (e != nullptr && e->IsEnabled()
+                    && (e->Flags() & Effect::PostTransformShaderFlag)) {
+                  has_post_transform = true;
+                  break;
+                }
+              }
+
+              if (has_post_transform) {
+                GLuint alt_buf = 0;
+                GLuint alt_tex = 0;
+                if (params.nests.isEmpty()) {
+                  if (params.backend_buffer2 != 0 && params.backend_attachment2 != 0) {
+                    alt_buf = params.backend_buffer2;
+                    alt_tex = params.backend_attachment2;
+                  }
+                } else if (c->fbo != nullptr && c->fbo[2] != nullptr) {
+                  alt_buf = c->fbo[2]->handle();
+                  alt_tex = c->fbo[2]->texture();
+                }
+
+                if (alt_buf != 0) {
+                  GLuint post_src_tex = backend_tex_1;
+                  bool write_to_alt = true;
+
+                  glViewport(0, 0, qMax(1, s->width/div), qMax(1, s->height/div));
+                  glDisable(GL_BLEND);
+                  glColor4f(1.0, 1.0, 1.0, 1.0);
+
+                  for (int j=0;j<c->effects.size();j++) {
+                    Effect* e = c->effects.at(j).get();
+                    if (e == nullptr || !e->IsEnabled()
+                        || !(e->Flags() & Effect::PostTransformShaderFlag)) {
+                      continue;
+                    }
+
+                    e->startEffect();
+
+                    if (e->is_glsl_linked()) {
+                      e->SetShaderTargetSize(qMax(1, s->width/div), qMax(1, s->height/div));
+
+                      for (int k=0;k<e->getIterations();k++) {
+                        e->process_shader(timecode, coords, k);
+
+                        GLuint dst_buf;
+                        GLuint dst_tex;
+                        if (params.nests.isEmpty()) {
+                          dst_buf = write_to_alt ? params.backend_buffer2 : params.backend_buffer1;
+                          dst_tex = write_to_alt ? params.backend_attachment2 : params.backend_attachment1;
+                        } else {
+                          dst_buf = write_to_alt ? alt_buf : back_buffer_1;
+                          dst_tex = write_to_alt ? alt_tex : backend_tex_1;
+                        }
+
+                        draw_clip(params.ctx, dst_buf, post_src_tex, true);
+
+                        post_src_tex = dst_tex;
+                        clip_layer_tex = dst_tex;
+                        clip_layer_buf = dst_buf;
+                        write_to_alt = !write_to_alt;
+                      }
+
+                      e->SetShaderTargetSize(0, 0);
+                    }
+
+                    e->endEffect();
+                  }
+
+                  glEnable(GL_BLEND);
+                }
+              }
+            }
+
             if (defer_effects || defer_ofx) {
-              GLuint post_src_tex = backend_tex_1;
-              bool write_to_second = true;
+              GLuint post_src_tex = clip_layer_tex;
+              bool write_to_second = (clip_layer_buf != params.backend_buffer2);
 
               glViewport(0, 0, qMax(1, s->width/div), qMax(1, s->height/div));
               glDisable(GL_BLEND);
@@ -973,7 +1056,7 @@ GLuint olive::rendering::compose_sequence(ComposeSequenceParams &params) {
                   // transformed a second time.
                   const GLuint ofx_input = (textureID > 0) ? post_src_tex : 0;
                   GLuint ofx_tex = ofx_input;
-                  process_ofx_effect(c, e, timecode, ofx_tex, s->width, s->height);
+                  process_ofx_effect(c, e, timecode, playhead, ofx_tex, s->width, s->height);
                   if (ofx_tex != 0 && ofx_tex != ofx_input) {
                     post_src_tex = ofx_tex;
                     clip_layer_tex = ofx_tex;

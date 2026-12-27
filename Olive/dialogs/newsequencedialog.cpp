@@ -26,6 +26,7 @@
 #include <QGroupBox>
 #include <QGridLayout>
 #include <QSpinBox>
+#include <QDoubleSpinBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QDialogButtonBox>
@@ -63,13 +64,7 @@ NewSequenceDialog::NewSequenceDialog(QWidget *parent, Media *existing, Sequence*
 
     width_numeric->setValue(existing_sequence->width);
     height_numeric->setValue(existing_sequence->height);
-    int comp_rate = qRound(existing_sequence->frame_rate*100);
-    for (int i=0;i<frame_rate_combobox->count();i++) {
-      if (qRound(frame_rate_combobox->itemData(i).toDouble()*100) == comp_rate) {
-        frame_rate_combobox->setCurrentIndex(i);
-        break;
-      }
-    }
+    frame_rate_spinbox->setValue(existing_sequence->frame_rate);
     sequence_name_edit->setText(existing_sequence->name);
     for (int i=0;i<audio_frequency_combobox->count();i++) {
       if (audio_frequency_combobox->itemData(i) == existing_sequence->audio_frequency) {
@@ -103,7 +98,7 @@ void NewSequenceDialog::accept() {
     s->name = sequence_name_edit->text();
     s->width = width_numeric->value();
     s->height = height_numeric->value();
-    s->frame_rate = frame_rate_combobox->currentData().toDouble();
+    s->frame_rate = frame_rate_spinbox->value();
     s->audio_frequency = audio_frequency_combobox->currentData().toInt();
     s->audio_layout = AV_CH_LAYOUT_STEREO;
 
@@ -117,13 +112,13 @@ void NewSequenceDialog::accept() {
 
     ComboAction* ca = new ComboAction();
 
-    double multiplier = frame_rate_combobox->currentData().toDouble() / existing_sequence->frame_rate;
+    double multiplier = frame_rate_spinbox->value() / existing_sequence->frame_rate;
 
     EditSequenceCommand* esc = new EditSequenceCommand(existing_item, existing_item->to_sequence());
     esc->name = sequence_name_edit->text();
     esc->width = width_numeric->value();
     esc->height = height_numeric->value();
-    esc->frame_rate = frame_rate_combobox->currentData().toDouble();
+    esc->frame_rate = frame_rate_spinbox->value();
     esc->audio_frequency = audio_frequency_combobox->currentData().toInt();
     esc->audio_layout = AV_CH_LAYOUT_STEREO;
     ca->append(esc);
@@ -144,7 +139,7 @@ void NewSequenceDialog::accept() {
     existing_sequence->name = sequence_name_edit->text();
     existing_sequence->width = width_numeric->value();
     existing_sequence->height = height_numeric->value();
-    existing_sequence->frame_rate = frame_rate_combobox->currentData().toDouble();
+    existing_sequence->frame_rate = frame_rate_spinbox->value();
     existing_sequence->audio_frequency = audio_frequency_combobox->currentData().toInt();
     existing_sequence->audio_layout = AV_CH_LAYOUT_STEREO;
 
@@ -245,24 +240,13 @@ void NewSequenceDialog::setup_ui() {
   videoLayout->addWidget(height_numeric, 1, 2, 1, 2);
 
   videoLayout->addWidget(new QLabel(tr("Frame Rate:"), this), 2, 0, 1, 1);
-  frame_rate_combobox = new QComboBox(videoGroupBox);
-  frame_rate_combobox->addItem("10 FPS", 10.0);
-  frame_rate_combobox->addItem("12.5 FPS", 12.5);
-  frame_rate_combobox->addItem("15 FPS", 15.0);
-  frame_rate_combobox->addItem("23.976 FPS", 23.976);
-  frame_rate_combobox->addItem("24 FPS", 24.0);
-  frame_rate_combobox->addItem("25 FPS", 25.0);
-  frame_rate_combobox->addItem("29.97 FPS", 29.97);
-  frame_rate_combobox->addItem("30 FPS", 30.0);
-  frame_rate_combobox->addItem("50 FPS", 50.0);
-  frame_rate_combobox->addItem("59.94 FPS", 59.94);
-  frame_rate_combobox->addItem("60 FPS", 60.0);
-  for (int i=0;i<frame_rate_combobox->count();i++) {
-    if (qFuzzyCompare(frame_rate_combobox->itemData(i).toDouble(), olive::CurrentConfig.default_sequence_framerate)) {
-      frame_rate_combobox->setCurrentIndex(i);
-    }
-  }
-  videoLayout->addWidget(frame_rate_combobox, 2, 2, 1, 2);
+  frame_rate_spinbox = new QDoubleSpinBox(videoGroupBox);
+  frame_rate_spinbox->setRange(0.001, 1000.0);
+  frame_rate_spinbox->setDecimals(3);
+  frame_rate_spinbox->setSingleStep(0.001);
+  frame_rate_spinbox->setValue(olive::CurrentConfig.default_sequence_framerate);
+  frame_rate_spinbox->setSuffix(tr(" FPS"));
+  videoLayout->addWidget(frame_rate_spinbox, 2, 2, 1, 2);
 
   videoLayout->addWidget(new QLabel(tr("Pixel Aspect Ratio:"), this), 4, 0, 1, 1);
   par_combobox = new QComboBox(videoGroupBox);

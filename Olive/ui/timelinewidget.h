@@ -33,10 +33,12 @@
 #include "timeline/clip.h"
 #include "project/footage.h"
 #include "project/media.h"
+#include "effects/keyframe.h"
 #include "undo/undo.h"
 #include "timelinetools.h"
 
 class Timeline;
+class EffectField;
 class QLineEdit;
 namespace olive { namespace ui { class SmoothScroll; } }
 
@@ -77,8 +79,17 @@ protected:
 
   bool eventFilter(QObject* obj, QEvent* event) override;
 private:
+  struct StretchKeyframeState {
+    EffectField* field;
+    int key_index;
+    int clip_index;
+    EffectKeyframe old_key;
+  };
+  QVector<StretchKeyframeState> stretch_keyframes_;
   void init_ghosts();
-  void update_ghosts(const QPoint& mouse_pos, bool lock_frame);
+  void update_ghosts(const QPoint& mouse_pos, bool lock_frame, bool ctrl_stretch);
+  void update_stretched_keyframes(bool enabled);
+  void clear_stretched_keyframes(bool restore);
   void draw_base_layer(QPainter& p);
   quint64 compute_base_signature() const;
   bool is_track_visible(int track);

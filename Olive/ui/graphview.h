@@ -59,9 +59,15 @@ public:
 
   void set_selected_keyframe_type(int type);
   void apply_easing(int easing);
+  bool selected_easing_settings(int& easing, double& strength, int& count,
+                                int& seed, int& step_size, double& amplitude,
+                                double& decay) const;
+  void set_selected_easing_parameter(int parameter, double value);
   void set_field_visibility(int field, bool b);
 
   void delete_selected_keys();
+  void copy_selected_keys(bool cut);
+  void paste_keyframes();
   void select_all();
 
   int total_keyframe_count() const;
@@ -92,6 +98,7 @@ private:
   struct CachedSegment {
     int field_index;
     int add_type;
+    int add_easing;
     QPainterPath path;
     QRectF bounds;
   };
@@ -186,6 +193,7 @@ private:
   int click_add_field_index;
   int click_add_key;
   int click_add_type;
+  int click_add_easing;
 
   bool mouse_inside_;
   QPoint mouse_pos_;

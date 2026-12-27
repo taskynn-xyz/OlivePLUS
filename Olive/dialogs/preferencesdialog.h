@@ -294,6 +294,11 @@ private:
   QComboBox* ui_style;
 
   /**
+   * @brief UI widget for choosing the application UI scale
+   */
+  QSpinBox* ui_scale_spinbox;
+
+  /**
    * @brief Preview widget showing the selected colorway
    */
   ThemePreviewWidget* theme_preview_;
