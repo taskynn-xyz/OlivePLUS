@@ -205,8 +205,8 @@ double evaluate_keyframe_easing(int easing, double progress, long start_time, lo
   const double pi = 3.14159265358979323846;
   const double safe_strength = qBound(0.0, qIsFinite(strength) ? strength : 0.35, 2.0);
   const int safe_count = qBound(1, count, 32);
-  const double safe_amplitude = qBound(0.0, qIsFinite(amplitude) ? amplitude : 1.0, 2.0);
-  const double safe_decay = qBound(0.0, qIsFinite(decay) ? decay : 0.75, 1.0);
+  const double safe_amplitude = qBound(0.0, qIsFinite(amplitude) ? amplitude : 1.0, kEasingAmplitudeMax);
+  const double safe_decay = qBound(0.0, qIsFinite(decay) ? decay : 0.75, kEasingDecayMax);
 
   if (t <= 0.0 || t >= 1.0) {
     return t;
@@ -215,20 +215,22 @@ double evaluate_keyframe_easing(int easing, double progress, long start_time, lo
   switch (easing) {
   case KEYFRAME_EASING_ELASTIC:
   {
-    // Simple elastic settle: fast movement that overshoots and oscillates into the destination.
-    // Amplitude scales the overshoot from a straight line (0). Decay controls how fast it settles
-    // (0.75 gives the classic 2^-10t falloff).
+    // Elastic settle: a smooth ease-out base with an overshoot and oscillation that settles
+    // into the destination. Amplitude scales only the bounce, so zero keeps the smooth ease
+    // instead of becoming linear. Decay controls how fast the bounce settles (0.75 gives the
+    // classic 2^-10t falloff).
     const double period = 0.3;
     const double offset = period * 0.25;
+    const double base_ease = 1.0 - qPow(2.0, -10.0 * t);
     const double decay_rate = safe_decay * (10.0 / 0.75);
     const double raw = 1.0 + qPow(2.0, -decay_rate * t) * qSin((t - offset) * 2.0 * pi / period);
-    return t + safe_amplitude * (raw - t);
+    return base_ease + safe_amplitude * (raw - base_ease);
   }
   case KEYFRAME_EASING_BOUNCE:
   {
     // Simple bounce: the value drops and bounces with decreasing height into the destination.
     // Amplitude scales the rebound height. Decay controls how fast later rebounds shrink
-    // (0.75 gives the classic 1/4 height per rebound).
+    // (0.75 gives the classic 1/4 height per rebound; 1 or more removes later rebounds).
     const double bounces = 2.75;
     double x = t;
     if (x < 1.0 / bounces) {
@@ -253,7 +255,8 @@ double evaluate_keyframe_easing(int easing, double progress, long start_time, lo
 
     const double classic_depth = 0.25 * qPow(0.25, bounce_index);
     const double shape = (1.0 - base_value) / classic_depth;
-    const double depth = safe_amplitude * 0.25 * qPow(1.0 - safe_decay, bounce_index) * shape;
+    const double bounce_retention = qMax(0.0, 1.0 - safe_decay);
+    const double depth = safe_amplitude * 0.25 * qPow(bounce_retention, bounce_index) * shape;
     return 1.0 - depth;
   }
   case KEYFRAME_EASING_RANDOM:

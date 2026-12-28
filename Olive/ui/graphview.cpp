@@ -2145,14 +2145,14 @@ void GraphView::set_selected_easing_parameter(int parameter, double value) {
     break;
   }
   case 4: {
-    const double amplitude = qBound(0.0, value, 2.0);
+    const double amplitude = qBound(0.0, value, kEasingAmplitudeMax);
     if (!qFuzzyCompare(key.easing_amplitude + 1.0, amplitude + 1.0)) {
       action->append(new SetDouble(&key.easing_amplitude, key.easing_amplitude, amplitude));
     }
     break;
   }
   case 5: {
-    const double decay = qBound(0.0, value, 1.0);
+    const double decay = qBound(0.0, value, kEasingDecayMax);
     if (!qFuzzyCompare(key.easing_decay + 1.0, decay + 1.0)) {
       action->append(new SetDouble(&key.easing_decay, key.easing_decay, decay));
     }

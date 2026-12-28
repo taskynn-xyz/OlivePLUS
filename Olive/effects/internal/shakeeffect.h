@@ -40,6 +40,13 @@ public:
     void process_shader(double timecode, GLTextureCoords& coords, int iteration);
     void startEffect();
 
+    bool GetMotionBlurSettings(double timecode, double* angle, double* phase, int* samples);
+
+    // Adds this effect's GL matrix and vertex-coordinate offset at one instant to the clip's flat
+    // motion pose (used by the post-transform motion blur pass).
+    void AccumulateFlatMotion(double timecode, double* gl_matrix,
+                              double* coord_offset_x, double* coord_offset_y);
+
   DoubleField* intensity_val;
   DoubleField* rotation_val;
   DoubleField* frequency_val;
@@ -56,8 +63,9 @@ private:
   DoubleField* shutter_phase;
   DoubleField* shutter_samples;
 
-  QVector<QVector4D> blur_matrices_;
-  QVector<QVector3D> blur_offsets_;
+  QVector<QVector3D> blur_row0_;
+  QVector<QVector3D> blur_row1_;
+  QVector<QVector3D> blur_row2_;
 };
 
 #endif // SHAKEEFFECT_H

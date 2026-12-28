@@ -24,6 +24,9 @@
 
 #include "timeline/clip.h"
 #include "rendering/renderfunctions.h"
+#include "global/math.h"
+#include "transformeffect.h"
+#include "shakeeffect.h"
 
 int motionblur::ShutterSampleOffsets(double angle_deg, double phase_deg, int samples, QVector<double>& offsets) {
   offsets.clear();
@@ -200,4 +203,223 @@ bool motionblur::ParentPose(Clip* clip, double playhead, MotionBlurPose& pose) {
   pose.ty = matrix[13];
 
   return true;
+}
+
+bool motionblur::SquareToQuad(const double x[4], const double y[4], double out[9]) {
+  const double dx1 = x[1] - x[2];
+  const double dx2 = x[3] - x[2];
+  const double dx3 = x[0] - x[1] + x[2] - x[3];
+  const double dy1 = y[1] - y[2];
+  const double dy2 = y[3] - y[2];
+  const double dy3 = y[0] - y[1] + y[2] - y[3];
+
+  const double den = (dx1 * dy2) - (dx2 * dy1);
+  if (qAbs(den) < 1e-12) {
+    return false;
+  }
+
+  const double g = ((dx3 * dy2) - (dx2 * dy3)) / den;
+  const double h = ((dx1 * dy3) - (dx3 * dy1)) / den;
+
+  out[0] = x[1] - x[0] + (g * x[1]);
+  out[1] = x[3] - x[0] + (h * x[3]);
+  out[2] = x[0];
+  out[3] = y[1] - y[0] + (g * y[1]);
+  out[4] = y[3] - y[0] + (h * y[3]);
+  out[5] = y[0];
+  out[6] = g;
+  out[7] = h;
+  out[8] = 1.0;
+  return true;
+}
+
+bool motionblur::Invert3x3(const double m[9], double out[9]) {
+  const double c00 = (m[4] * m[8]) - (m[5] * m[7]);
+  const double c01 = -((m[3] * m[8]) - (m[5] * m[6]));
+  const double c02 = (m[3] * m[7]) - (m[4] * m[6]);
+  const double det = (m[0] * c00) + (m[1] * c01) + (m[2] * c02);
+  if (qAbs(det) < 1e-15) {
+    return false;
+  }
+  const double inv_det = 1.0 / det;
+
+  out[0] = c00 * inv_det;
+  out[1] = ((m[2] * m[7]) - (m[1] * m[8])) * inv_det;
+  out[2] = ((m[1] * m[5]) - (m[2] * m[4])) * inv_det;
+  out[3] = c01 * inv_det;
+  out[4] = ((m[0] * m[8]) - (m[2] * m[6])) * inv_det;
+  out[5] = ((m[2] * m[3]) - (m[0] * m[5])) * inv_det;
+  out[6] = c02 * inv_det;
+  out[7] = ((m[1] * m[6]) - (m[0] * m[7])) * inv_det;
+  out[8] = ((m[0] * m[4]) - (m[1] * m[3])) * inv_det;
+  return true;
+}
+
+void motionblur::Multiply3x3(const double a[9], const double b[9], double out[9]) {
+  for (int r = 0; r < 3; r++) {
+    for (int c = 0; c < 3; c++) {
+      out[r * 3 + c] = (a[r * 3] * b[c])
+          + (a[r * 3 + 1] * b[3 + c])
+          + (a[r * 3 + 2] * b[6 + c]);
+    }
+  }
+}
+
+void motionblur::NormalizeHomography(double m[9]) {
+  double scale = 0.0;
+  for (int i = 0; i < 9; i++) {
+    scale = qMax(scale, qAbs(m[i]));
+  }
+  if (scale > 1e-15) {
+    for (int i = 0; i < 9; i++) {
+      m[i] /= scale;
+    }
+  }
+}
+
+bool motionblur::HomographyIsIdentity(const double m[9]) {
+  const double test_x[5] = { 0.5, 0.25, 0.75, 0.25, 0.75 };
+  const double test_y[5] = { 0.5, 0.25, 0.25, 0.75, 0.75 };
+  for (int i = 0; i < 5; i++) {
+    const double x = m[0] * test_x[i] + m[1] * test_y[i] + m[2];
+    const double y = m[3] * test_x[i] + m[4] * test_y[i] + m[5];
+    const double w = m[6] * test_x[i] + m[7] * test_y[i] + m[8];
+    if (qAbs(w) < 1e-12) {
+      return false;
+    }
+    if (qAbs(x / w - test_x[i]) > 1e-6 || qAbs(y / w - test_y[i]) > 1e-6) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool motionblur::MatrixToScreenHomography(const double matrix[16],
+                                          double media_w, double media_h,
+                                          double seq_w, double seq_h,
+                                          double out[9]) {
+  if (media_w <= 0.0 || media_h <= 0.0 || seq_w <= 0.0 || seq_h <= 0.0) {
+    return false;
+  }
+
+  const double media_x[4] = { -media_w * 0.5, media_w * 0.5, media_w * 0.5, -media_w * 0.5 };
+  const double media_y[4] = { -media_h * 0.5, -media_h * 0.5, media_h * 0.5, media_h * 0.5 };
+  double screen_x[4];
+  double screen_y[4];
+  for (int i = 0; i < 4; i++) {
+    double x, y;
+    mat4_transform_point(matrix, media_x[i], media_y[i], &x, &y);
+    screen_x[i] = (x + (seq_w * 0.5)) / seq_w;
+    screen_y[i] = (y + (seq_h * 0.5)) / seq_h;
+  }
+  return SquareToQuad(screen_x, screen_y, out);
+}
+
+bool motionblur::BuildFlatMotionMatrix(Clip* clip, double timecode, double playhead,
+                                       double out_matrix[16]) {
+  mat4_identity(out_matrix);
+  if (clip == nullptr) {
+    return false;
+  }
+
+  double parent_matrix[16];
+  if (build_parent_matrix(clip, playhead, parent_matrix)) {
+    for (int i = 0; i < 16; i++) {
+      out_matrix[i] = parent_matrix[i];
+    }
+  }
+
+  double coord_offset_x = 0.0;
+  double coord_offset_y = 0.0;
+  for (int i = 0; i < clip->effects.size(); i++) {
+    Effect* effect = clip->effects.at(i).get();
+    if (effect == nullptr || !effect->IsEnabled()) {
+      continue;
+    }
+
+    TransformEffect* transform = dynamic_cast<TransformEffect*>(effect);
+    if (transform != nullptr) {
+      transform->AccumulateFlatMotion(timecode, out_matrix, &coord_offset_x, &coord_offset_y);
+      continue;
+    }
+
+    ShakeEffect* shake = dynamic_cast<ShakeEffect*>(effect);
+    if (shake != nullptr) {
+      shake->AccumulateFlatMotion(timecode, out_matrix, &coord_offset_x, &coord_offset_y);
+    }
+  }
+
+  // Match the compositor's auto-scale, which is applied after the effect transforms.
+  if (clip->autoscaled() && clip->sequence != nullptr) {
+    const int media_w = clip->media_width();
+    const int media_h = clip->media_height();
+    const int seq_w = clip->sequence->width;
+    const int seq_h = clip->sequence->height;
+    if (media_w > 0 && media_h > 0 && media_w != seq_w && media_h != seq_h) {
+      const double width_multiplier = double(seq_w) / double(media_w);
+      const double height_multiplier = double(seq_h) / double(media_h);
+      const double scale_multiplier = qMin(width_multiplier, height_multiplier);
+      mat4_scale(out_matrix, scale_multiplier, scale_multiplier);
+    }
+  }
+
+  // Shake adds its offset to the vertex coordinates and Transform subtracts its anchor from them,
+  // so the offset is in the object coordinates the transform matrix receives.
+  mat4_translate(out_matrix, coord_offset_x, coord_offset_y, 0.0);
+  return true;
+}
+
+bool motionblur::BuildFlatClipHomography(Clip* clip, double timecode, double playhead,
+                                         double out[9]) {
+  if (clip == nullptr || clip->sequence == nullptr) {
+    return false;
+  }
+
+  const double media_w = clip->media_width();
+  const double media_h = clip->media_height();
+  const double seq_w = clip->sequence->width;
+  const double seq_h = clip->sequence->height;
+  if (media_w <= 0.0 || media_h <= 0.0 || seq_w <= 0.0 || seq_h <= 0.0) {
+    return false;
+  }
+
+  double matrix[16];
+  if (!BuildFlatMotionMatrix(clip, timecode, playhead, matrix)) {
+    return false;
+  }
+  return MatrixToScreenHomography(matrix, media_w, media_h, seq_w, seq_h, out);
+}
+
+Effect* motionblur::FlatBlurController(Clip* clip, double timecode) {
+  if (clip == nullptr || clip_has_3d_transform(clip)) {
+    return nullptr;
+  }
+
+  for (int i = 0; i < clip->effects.size(); i++) {
+    Effect* effect = clip->effects.at(i).get();
+    if (effect == nullptr || !effect->IsEnabled()) {
+      continue;
+    }
+    TransformEffect* transform = dynamic_cast<TransformEffect*>(effect);
+    double angle = 0.0;
+    if (transform != nullptr && transform->GetMotionBlurSettings(timecode, &angle, nullptr, nullptr)
+        && angle > 0.0) {
+      return effect;
+    }
+  }
+
+  for (int i = 0; i < clip->effects.size(); i++) {
+    Effect* effect = clip->effects.at(i).get();
+    if (effect == nullptr || !effect->IsEnabled()) {
+      continue;
+    }
+    ShakeEffect* shake = dynamic_cast<ShakeEffect*>(effect);
+    double angle = 0.0;
+    if (shake != nullptr && shake->GetMotionBlurSettings(timecode, &angle, nullptr, nullptr)
+        && angle > 0.0) {
+      return effect;
+    }
+  }
+
+  return nullptr;
 }

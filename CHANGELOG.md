@@ -4,6 +4,18 @@ Release summary for OlivePLUS. The in-app copy of the full list lives in **Help 
 (`Olive/changelog/changelog.html`), and the implementation notes in **Help → Build Notes**
 (`Olive/changelog/buildnotes.txt`).
 
+## 1.2.2 — December 2026
+
+### Fixes and improvements
+
+- **Elastic easing** — Amplitude now controls only the bounce. Zero keeps a smooth ease-out curve
+  instead of turning linear, and higher values add more bounce to that ease.
+- **Wider easing limits** — Amplitude now goes from 0 to 10 and Decay from 0 to 5 for the Elastic
+  and Bounce presets.
+- **Motion blur trails** — Transform and Shake motion blur now run after the transform in sequence
+  space, so the blur trail can extend outside the image edges. Parent motion and combined Transform
+  and Shake motion are included.
+
 ## 1.2.1 — December 2026
 
 ### Fixes

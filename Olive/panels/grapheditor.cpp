@@ -197,11 +197,11 @@ GraphEditor::GraphEditor(QWidget* parent) :
   easing_steps_widget_ = steps_control.first;
   easing_steps_slider_ = steps_control.second;
   const QPair<QWidget*, LabelSlider*> amplitude_control = create_easing_control(
-        tr("Amplitude"), QStringLiteral("graphEasingAmplitude"), 0.0, 2.0, 1.0, 2);
+        tr("Amplitude"), QStringLiteral("graphEasingAmplitude"), 0.0, kEasingAmplitudeMax, 1.0, 2);
   easing_amplitude_widget_ = amplitude_control.first;
   easing_amplitude_slider_ = amplitude_control.second;
   const QPair<QWidget*, LabelSlider*> decay_control = create_easing_control(
-        tr("Decay"), QStringLiteral("graphEasingDecay"), 0.0, 1.0, 0.75, 2);
+        tr("Decay"), QStringLiteral("graphEasingDecay"), 0.0, kEasingDecayMax, 0.75, 2);
   easing_decay_widget_ = decay_control.first;
   easing_decay_slider_ = decay_control.second;
   easing_settings_widget_->setVisible(false);

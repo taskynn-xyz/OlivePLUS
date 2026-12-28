@@ -31,6 +31,7 @@
 #include "timeline/sequence.h"
 #include "panels/timeline.h"
 #include "global/debug.h"
+#include "global/math.h"
 
 namespace {
 
@@ -42,11 +43,12 @@ const int kMaxBlurSamples = 64;
 ShakeEffect::ShakeEffect(Clip* c, const EffectMeta *em) : Effect(c, em) {
   SetFlags(Effect::CoordsFlag);
 
-  // Shader used for the motion blur pass (shared with the Transform effect). The ShaderFlag itself is
-  // only set on frames that need the pass (see UpdateMotionBlur()). Paths are relative to an effects
-  // folder, so motionblur/ ships in effects/motionblur/ (next to the executable's effects directory).
-  vertPath = "motionblur/motionblur.vert";
-  fragPath = "motionblur/motionblur.frag";
+  // Post-transform shader used for the motion blur pass (shared with Transform and 3D Transform).
+  // The shader flag itself is only set on frames that need the pass (see UpdateMotionBlur()). Paths
+  // are relative to an effects folder, so motionblur/ ships in effects/motionblur/ (next to the
+  // executable's effects directory).
+  vertPath = "motionblur/motionblur3d.vert";
+  fragPath = "motionblur/motionblur3d.frag";
 
   EffectRow* intensity_row = new EffectRow(this, tr("Intensity"));
   intensity_val = new DoubleField(intensity_row, "intensity");
@@ -155,66 +157,124 @@ MotionBlurPose ShakeEffect::pose_at(double timecode) {
   return p;
 }
 
+bool ShakeEffect::GetMotionBlurSettings(double timecode, double* angle, double* phase,
+                                        int* samples) {
+  const bool has_clip = (parent_clip != nullptr);
+  double angle_value = has_clip ? shutter_angle->GetDoubleAt(timecode) : 0.0;
+  double phase_value = has_clip ? shutter_phase->GetDoubleAt(timecode) : 0.0;
+  const double samples_value = has_clip ? shutter_samples->GetDoubleAt(timecode) : 1.0;
+
+  if (!qIsFinite(angle_value)) angle_value = 0.0;
+  if (!qIsFinite(phase_value)) phase_value = 0.0;
+  const int sample_count = qIsFinite(samples_value)
+      ? qBound(1, qRound(samples_value), kMaxBlurSamples) : 1;
+
+  if (angle != nullptr) *angle = angle_value;
+  if (phase != nullptr) *phase = phase_value;
+  if (samples != nullptr) *samples = sample_count;
+  return has_clip && angle_value > 0.0;
+}
+
+void ShakeEffect::AccumulateFlatMotion(double timecode, double* gl_matrix,
+                                       double* coord_offset_x, double* coord_offset_y) {
+  double xoff, yoff, rotoff;
+  shake_at(timecode, xoff, yoff, rotoff);
+
+  double local[16];
+  mat4_identity(local);
+  mat4_rotate_z(local, rotoff);
+
+  double combined[16];
+  mat4_multiply(gl_matrix, local, combined);
+  for (int i = 0; i < 16; i++) {
+    gl_matrix[i] = combined[i];
+  }
+
+  *coord_offset_x += xoff;
+  *coord_offset_y += yoff;
+}
+
 void ShakeEffect::UpdateMotionBlur(double timecode) {
-  blur_matrices_.clear();
-  blur_offsets_.clear();
+  blur_row0_.clear();
+  blur_row1_.clear();
+  blur_row2_.clear();
 
   bool active = false;
 
   Sequence* seq = parent_clip->sequence;
 
-  if (seq != nullptr && seq->frame_rate > 0) {
-    const double angle = shutter_angle->GetDoubleAt(timecode);
+  if (seq != nullptr && seq->frame_rate > 0
+      && motionblur::FlatBlurController(parent_clip, timecode) == this) {
+    double angle = 0.0;
+    double phase = 0.0;
+    int sample_count = 1;
+    if (GetMotionBlurSettings(timecode, &angle, &phase, &sample_count)) {
+      QVector<double> sample_times;
+      motionblur::ShutterSampleOffsets(angle, phase, sample_count, sample_times);
 
-    if (angle > 0.0) {
-      // The blur pass runs on the clip's source texture before the shake is applied to the quad, so
-      // the mapping is expressed in media pixels.
-      const double media_w = parent_clip->media_width();
-      const double media_h = parent_clip->media_height();
+      const double base_playhead = double(parent_clip->timeline_in(true))
+          - double(parent_clip->clip_in(true)) + (timecode * seq->frame_rate);
 
-      if (media_w > 0 && media_h > 0) {
-        const int sample_count = qBound(1, qRound(shutter_samples->GetDoubleAt(timecode)), kMaxBlurSamples);
+      double current[9];
+      if (motionblur::BuildFlatClipHomography(parent_clip, timecode, base_playhead, current)) {
+        bool moving = false;
+        blur_row0_.reserve(sample_times.size());
+        blur_row1_.reserve(sample_times.size());
+        blur_row2_.reserve(sample_times.size());
 
-        QVector<double> sample_times;
-        motionblur::ShutterSampleOffsets(angle, shutter_phase->GetDoubleAt(timecode),
-                                         sample_count, sample_times);
-
-        const MotionBlurPose p0 = pose_at(timecode);
-
-        QVector<MotionBlurPose> poses;
-        poses.reserve(sample_times.size());
         for (int i=0;i<sample_times.size();i++) {
-          poses.append(pose_at(timecode + sample_times.at(i) / seq->frame_rate));
+          double sample[9];
+          double sample_inv[9];
+          double map[9] = {0,0,0, 0,0,0, 0,0,0};
+
+          if (motionblur::BuildFlatClipHomography(parent_clip,
+                                                  timecode + sample_times.at(i) / seq->frame_rate,
+                                                  base_playhead + sample_times.at(i),
+                                                  sample)
+              && motionblur::Invert3x3(sample, sample_inv)) {
+            motionblur::Multiply3x3(current, sample_inv, map);
+            motionblur::NormalizeHomography(map);
+            if (!motionblur::HomographyIsIdentity(map)) {
+              moving = true;
+            }
+          }
+
+          blur_row0_.append(QVector3D(float(map[0]), float(map[1]), float(map[2])));
+          blur_row1_.append(QVector3D(float(map[3]), float(map[4]), float(map[5])));
+          blur_row2_.append(QVector3D(float(map[6]), float(map[7]), float(map[8])));
         }
 
-        active = motionblur::BuildSamples(p0, poses, media_w, media_h, blur_matrices_, blur_offsets_);
+        active = moving && !sample_times.isEmpty();
 
         // Evaluating fields stores the result in each field's persistent data, so finish on the
         // real timecode to leave the UI showing the right values.
-        (void) pose_at(timecode);
+        double restore[9];
+        (void) motionblur::BuildFlatClipHomography(parent_clip, timecode, base_playhead, restore);
       }
     }
   }
 
   if (!active) {
-    blur_matrices_.clear();
-    blur_offsets_.clear();
+    blur_row0_.clear();
+    blur_row1_.clear();
+    blur_row2_.clear();
   }
 
-  // The pass has to run after the rest of the effect chain: on generator clips the source texture
-  // doesn't exist until a later effect (e.g. Rich Text) creates it.
-  SetFlags(active ? (Effect::CoordsFlag | Effect::PostShaderFlag) : Effect::CoordsFlag);
+  // The pass runs after the clip has been drawn with its transform, in sequence space, so the blur
+  // trail can extend outside the image bounds instead of being clipped to the clip's own quad.
+  SetFlags(active ? (Effect::CoordsFlag | Effect::PostTransformShaderFlag) : Effect::CoordsFlag);
 }
 
 void ShakeEffect::process_shader(double timecode, GLTextureCoords& coords, int iteration) {
   // resolution, time and every field's uniform
   Effect::process_shader(timecode, coords, iteration);
 
-  const int count = blur_matrices_.size();
+  const int count = blur_row0_.size();
   glslProgram->setUniformValue("mbCount", count);
   if (count > 0) {
-    glslProgram->setUniformValueArray("mbMat", blur_matrices_.constData(), count);
-    glslProgram->setUniformValueArray("mbOff", blur_offsets_.constData(), count);
+    glslProgram->setUniformValueArray("mbRow0", blur_row0_.constData(), count);
+    glslProgram->setUniformValueArray("mbRow1", blur_row1_.constData(), count);
+    glslProgram->setUniformValueArray("mbRow2", blur_row2_.constData(), count);
   }
 }
 

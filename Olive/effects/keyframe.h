@@ -102,6 +102,9 @@ enum KeyframeEasing {
   KEYFRAME_EASING_STEP
 };
 
+constexpr double kEasingAmplitudeMax = 10.0;
+constexpr double kEasingDecayMax = 5.0;
+
 double evaluate_keyframe_easing(int easing, double progress, long start_time, long end_time,
                                 double strength = 0.35, int count = 4, int seed = 0,
                                 int step_size = 8, double amplitude = 1.0, double decay = 0.75);

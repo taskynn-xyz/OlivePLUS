@@ -35,8 +35,35 @@ struct MotionBlurPose {
 };
 
 class Clip;
+class Effect;
 
 namespace motionblur {
+
+// 3x3 homogeneous helpers (row-major), shared by the post-transform motion blur passes.
+bool SquareToQuad(const double x[4], const double y[4], double out[9]);
+bool Invert3x3(const double m[9], double out[9]);
+void Multiply3x3(const double a[9], const double b[9], double out[9]);
+void NormalizeHomography(double m[9]);
+bool HomographyIsIdentity(const double m[9]);
+
+// Turns a 4x4 centered-media-pixels -> centered-sequence-pixels matrix into a homography
+// from media texture coordinates to normalized sequence coordinates.
+bool MatrixToScreenHomography(const double matrix[16],
+                              double media_w, double media_h,
+                              double seq_w, double seq_h,
+                              double out[9]);
+
+// Combined flat (2D) transform of a clip at one instant, including its Transform/Shake effects,
+// parent chain and auto-scale. Maps centered media pixels to centered sequence pixels.
+bool BuildFlatMotionMatrix(Clip* clip, double timecode, double playhead, double out_matrix[16]);
+
+// Same as BuildFlatMotionMatrix(), converted to media uv -> normalized sequence screen uv.
+bool BuildFlatClipHomography(Clip* clip, double timecode, double playhead, double out[9]);
+
+// Returns the one effect that owns flat motion blur for this clip at this time (the first enabled
+// Transform with an active shutter, otherwise the first enabled Shake), or null if none or if
+// a 3D Transform handles the clip instead.
+Effect* FlatBlurController(Clip* clip, double timecode);
 
 // Fills offsets with the sub-frame times (in frames, relative to the current frame) covered by a
 // shutter of angle_deg / phase_deg, and returns the number of samples (always at least 1).
