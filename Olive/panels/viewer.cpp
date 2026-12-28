@@ -990,10 +990,15 @@ void Viewer::set_media(Media* m) {
         ClipPtr c = std::make_shared<Clip>(new_sequence.get());
         c->set_media(media, video_stream.file_index);
         c->set_timeline_in(0);
-        c->set_timeline_out(footage->get_length_in_frames(new_sequence->frame_rate));
-        if (c->timeline_out() <= 0) {
-          // FIXME: Move this magic number to Config
+        if (video_stream.infinite_length) {
+          // Still images have no source duration. Give their viewer clip a useful default length.
           c->set_timeline_out(150);
+        } else {
+          c->set_timeline_out(footage->get_length_in_frames(new_sequence->frame_rate));
+          if (c->timeline_out() <= 0) {
+            // FIXME: Move this magic number to Config
+            c->set_timeline_out(150);
+          }
         }
         c->set_track(-1);
         c->set_clip_in(0);

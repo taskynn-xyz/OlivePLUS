@@ -36,6 +36,29 @@
 #include <QSemaphore>
 #include <QFile>
 #include <QDir>
+#include <QStringList>
+
+namespace {
+
+bool IsSingleImageInput(const AVFormatContext* format_context, const QString& url) {
+  if (format_context == nullptr || format_context->iformat == nullptr || url.contains('%')) {
+    return false;
+  }
+
+  const QStringList format_names = QString::fromLatin1(format_context->iformat->name).split(',');
+  for (int i = 0; i < format_names.size(); i++) {
+    const QString name = format_names.at(i).trimmed();
+    // FFmpeg uses image2 for still JPEGs and numbered sequences. A sequence has a %d
+    // pattern in its URL; image pipe demuxers only read a single image from a file.
+    if (name == "image2" || name.endsWith("_pipe")) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+} // namespace
 
 QSemaphore sem(5); // only 5 preview generators can run at one time
 
@@ -83,9 +106,13 @@ void PreviewGenerator::parse_media() {
           && fmt_ctx_->streams[i]->codecpar->width > 0
           && fmt_ctx_->streams[i]->codecpar->height > 0) {
 
-        // heuristic to determine if video is a still image (if it is, we treat it differently in the playback/render process)
-        if (fmt_ctx_->streams[i]->avg_frame_rate.den == 0
-            && fmt_ctx_->streams[i]->codecpar->codec_id != AV_CODEC_ID_DNXHD) { // silly hack but this is the only scenario i've seen this
+        // Image demuxers can report a normal frame rate even for a single image. Detect
+        // their input format as well as FFmpeg's missing-frame-rate case so the image stays
+        // visible for the full clip instead of being treated as a two-frame video.
+        const bool single_image = IsSingleImageInput(fmt_ctx_, footage_->url);
+        if (single_image
+            || (fmt_ctx_->streams[i]->avg_frame_rate.den == 0
+                && fmt_ctx_->streams[i]->codecpar->codec_id != AV_CODEC_ID_DNXHD)) {
           if (footage_->url.contains('%')) {
             // must be an image sequence
             ms.video_frame_rate = 25;
