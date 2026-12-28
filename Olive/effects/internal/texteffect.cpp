@@ -416,6 +416,10 @@ void TextEffect::BuildTextPath(double timecode, QPainterPath& out_path) {
 }
 
 void TextEffect::DrawTextShadow(double timecode, const QPainterPath& path) {
+  DrawTextShadowTo(img, timecode, path);
+}
+
+void TextEffect::DrawTextShadowTo(QImage& target, double timecode, const QPainterPath& path) {
   if (!shadow_bool->GetBoolAt(timecode)) {
     return;
   }
@@ -424,7 +428,7 @@ void TextEffect::DrawTextShadow(double timecode, const QPainterPath& path) {
   const double angle_value = shadow_angle->GetDoubleAt(timecode);
   const double angle = (qIsFinite(angle_value) ? angle_value : 0.0) * M_PI / 180.0;
   const double distance_value = shadow_distance->GetDoubleAt(timecode);
-  const int max_dimension = qMax(1, qMax(img.width(), img.height()));
+  const int max_dimension = qMax(1, qMax(target.width(), target.height()));
   const double distance = qIsFinite(distance_value)
       ? double(qFloor(qBound(-double(max_dimension), distance_value, double(max_dimension))))
       : 0.0;
@@ -438,7 +442,7 @@ void TextEffect::DrawTextShadow(double timecode, const QPainterPath& path) {
   const double opacity_value = shadow_opacity->GetDoubleAt(timecode);
   col.setAlphaF(qBound(0.0, (qIsFinite(opacity_value) ? opacity_value : 0.0) * 0.01, 1.0));
 
-  QPainter p(&img);
+  QPainter p(&target);
   p.setRenderHint(QPainter::Antialiasing);
   p.setPen(Qt::NoPen);
   p.setBrush(col);
@@ -450,7 +454,7 @@ void TextEffect::DrawTextShadow(double timecode, const QPainterPath& path) {
       ? qBound(0, qFloor(qBound(0.0, softness_value, double(max_dimension))), max_dimension)
       : 0;
   if (blurSoftness > 0) {
-    olive::ui::blur(img, img.rect(), blurSoftness, true);
+    olive::ui::blur(target, target.rect(), blurSoftness, true);
   }
 }
 

@@ -38,6 +38,7 @@ public:
 protected:
   void BuildTextPath(double timecode, QPainterPath& out_path);
   void DrawTextShadow(double timecode, const QPainterPath& path);
+  void DrawTextShadowTo(QImage& target, double timecode, const QPainterPath& path);
   void DrawTextFace(double timecode, const QPainterPath& path);
   virtual void RenderText(double timecode, const QPainterPath& path);
 private slots:

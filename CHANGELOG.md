@@ -4,6 +4,14 @@ Release summary for OlivePLUS. The in-app copy of the full list lives in **Help 
 (`Olive/changelog/changelog.html`), and the implementation notes in **Help → Build Notes**
 (`Olive/changelog/buildnotes.txt`).
 
+## 1.2.1 — December 2026
+
+### Fixes
+
+- **Extruded Text motion blur** — 3D Extruded Text now follows the 3D Transform's Motion Blur
+  shutter settings (Shutter Angle, Shutter Phase and Blur Samples). The 3D mesh is sampled at
+  sub-frame times and averaged, so extrusion, rotation and perspective motion blur together.
+
 ## 1.1.2 — December 2026
 
 ### Features

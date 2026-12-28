@@ -52,6 +52,19 @@ public:
   bool BuildMeshProjection(double timecode, ThreeDMeshProjection* out);
 
   /**
+   * @brief Read the shutter settings used for Extruded Text motion blur
+   *
+   * Returns FALSE when motion blur is disabled (shutter angle <= 0). The sample count is
+   * clamped to the supported range.
+   */
+  bool GetMotionBlurSettings(double timecode, double* angle, double* phase, int* samples);
+
+  /**
+   * @brief Fill offsets with the sub-frame shutter sample times, in frames
+   */
+  bool GetMotionBlurOffsets(double timecode, QVector<double>& offsets);
+
+  /**
    * @brief Project a point in local clip space (origin at the clip centre, Z towards the viewer)
    *
    * Writes screen coordinates in sequence pixels with the origin at the sequence centre and the

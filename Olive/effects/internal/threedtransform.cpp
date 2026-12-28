@@ -487,6 +487,42 @@ bool ThreeDTransformEffect::ProjectiveMatrix(double timecode, double media_w, do
   return SquareToQuad(screen_x, screen_y, out_matrix);
 }
 
+bool ThreeDTransformEffect::GetMotionBlurSettings(double timecode, double* angle, double* phase, int* samples) {
+  const bool has_clip = (parent_clip != nullptr);
+  double angle_value = has_clip ? shutter_angle->GetDoubleAt(timecode) : 0.0;
+  double phase_value = has_clip ? shutter_phase->GetDoubleAt(timecode) : 0.0;
+  const double samples_value = has_clip ? shutter_samples->GetDoubleAt(timecode) : 1.0;
+
+  if (!qIsFinite(angle_value)) angle_value = 0.0;
+  if (!qIsFinite(phase_value)) phase_value = 0.0;
+  const int sample_count = qIsFinite(samples_value)
+      ? qBound(1, qRound(samples_value), kMaxBlurSamples) : 1;
+
+  if (angle != nullptr) *angle = angle_value;
+  if (phase != nullptr) *phase = phase_value;
+  if (samples != nullptr) *samples = sample_count;
+  return has_clip && angle_value > 0.0;
+}
+
+bool ThreeDTransformEffect::GetMotionBlurOffsets(double timecode, QVector<double>& offsets) {
+  offsets.clear();
+
+  Sequence* seq = (parent_clip != nullptr) ? parent_clip->sequence : nullptr;
+  if (seq == nullptr || seq->frame_rate <= 0.0) {
+    return false;
+  }
+
+  double angle = 0.0;
+  double phase = 0.0;
+  int samples = 1;
+  if (!GetMotionBlurSettings(timecode, &angle, &phase, &samples)) {
+    return false;
+  }
+
+  motionblur::ShutterSampleOffsets(angle, phase, samples, offsets);
+  return !offsets.isEmpty();
+}
+
 void ThreeDTransformEffect::UpdateMotionBlur(double timecode) {
   blur_row0_.clear();
   blur_row1_.clear();

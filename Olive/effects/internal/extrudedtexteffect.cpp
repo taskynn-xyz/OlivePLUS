@@ -820,6 +820,27 @@ void BuildClipProjection(Clip* clip, double timecode, ThreeDMeshProjection* proj
   }
 }
 
+bool ProjectionDiffers(const ThreeDMeshProjection& a, const ThreeDMeshProjection& b) {
+  const double reference[8][3] = {
+    { -100.0, -100.0, 0.0 }, { 100.0, -100.0, 0.0 },
+    { 100.0, 100.0, 0.0 }, { -100.0, 100.0, 0.0 },
+    { -100.0, -100.0, -64.0 }, { 100.0, -100.0, -64.0 },
+    { 100.0, 100.0, -64.0 }, { -100.0, 100.0, -64.0 }
+  };
+
+  for (int i = 0; i < 8; i++) {
+    double ax, ay, aw, bx, by, bw;
+    ThreeDTransformEffect::ProjectMeshPoint(a, reference[i][0], reference[i][1], reference[i][2],
+                                            &ax, &ay, &aw);
+    ThreeDTransformEffect::ProjectMeshPoint(b, reference[i][0], reference[i][1], reference[i][2],
+                                            &bx, &by, &bw);
+    if (qAbs(ax - bx) > 1e-4 || qAbs(ay - by) > 1e-4 || qAbs(aw - bw) > 1e-6) {
+      return true;
+    }
+  }
+  return false;
+}
+
 } // namespace
 
 ExtrudedTextEffect::ExtrudedTextEffect(Clip* c, const EffectMeta* em) : TextEffect(c, em) {
@@ -871,12 +892,27 @@ bool ExtrudedTextEffect::HasExternalChange(double timecode) {
   BuildClipProjection(parent_clip, timecode, &projection);
 
   QVector<double> signature;
-  signature.reserve(18 + (8 * 3));
+  signature.reserve(18 + (8 * 3) + 3);
   for (int i = 0; i < 16; i++) {
     signature.append(projection.scene[i]);
   }
   signature.append(projection.own_camera_distance);
   signature.append(projection.camera_timecode);
+
+  ThreeDTransformEffect* transform = FindSiblingTransform(parent_clip);
+  if (transform != nullptr) {
+    double shutter_angle = 0.0;
+    double shutter_phase = 0.0;
+    int shutter_samples = 1;
+    transform->GetMotionBlurSettings(timecode, &shutter_angle, &shutter_phase, &shutter_samples);
+    signature.append(shutter_angle);
+    signature.append(shutter_phase);
+    signature.append(shutter_samples);
+  } else {
+    signature.append(0.0);
+    signature.append(0.0);
+    signature.append(0.0);
+  }
 
   // Project a few points around the clip volume. Their screen positions and perspective weights
   // change whenever the 3D Transform, a 3D parent or a camera moves, so the generator redraws.
@@ -978,14 +1014,6 @@ void ExtrudedTextEffect::RenderText(double timecode, const QPainterPath& path) {
     }
   }
 
-  // Shadow follows the projected front face, so it stays attached in 3D.
-  const QPainterPath projected_path = BuildProjectedPath(contours, local_path.fillRule(),
-                                                         projection, media_width, media_height,
-                                                         front_z);
-  if (!projected_path.isEmpty()) {
-    DrawTextShadow(timecode, projected_path);
-  }
-
   Mesh mesh;
 
   AddPlanarFace(mesh, inset_contours, local_path.fillRule(), front_z, 0.0, 0.0,
@@ -1037,5 +1065,73 @@ void ExtrudedTextEffect::RenderText(double timecode, const QPainterPath& path) {
     }
   }
 
-  RenderMeshToImage(img, mesh, projection, media_width, media_height, specular, shininess);
+  // Sample the whole 3D mesh at the sibling 3D Transform's shutter times and average the
+  // premultiplied RGBA results. This blurs rotation, perspective and extrusion together.
+  QVector<ThreeDMeshProjection> sample_projections;
+  ThreeDTransformEffect* transform = FindSiblingTransform(parent_clip);
+  if (transform != nullptr && parent_clip != nullptr && parent_clip->sequence != nullptr) {
+    Sequence* sequence = parent_clip->sequence;
+    QVector<double> sample_offsets;
+    if (sequence->frame_rate > 0.0 && transform->GetMotionBlurOffsets(timecode, sample_offsets)
+        && sample_offsets.size() > 1) {
+      QVector<ThreeDMeshProjection> candidates;
+      candidates.reserve(sample_offsets.size());
+      bool moving = false;
+      for (int i = 0; i < sample_offsets.size(); i++) {
+        ThreeDMeshProjection sample_projection;
+        const double sample_time = timecode + (sample_offsets.at(i) / sequence->frame_rate);
+        if (transform->BuildMeshProjection(sample_time, &sample_projection)) {
+          if (ProjectionDiffers(sample_projection, projection)) {
+            moving = true;
+          }
+          candidates.append(sample_projection);
+        } else {
+          candidates.append(projection);
+        }
+      }
+
+      // Field evaluation stores values in the fields' persistent data. Restore the real time.
+      BuildClipProjection(parent_clip, timecode, &projection);
+      double restored_x, restored_y, restored_w;
+      ThreeDTransformEffect::ProjectMeshPoint(projection, 0.0, 0.0, 0.0,
+                                              &restored_x, &restored_y, &restored_w);
+
+      if (moving) {
+        sample_projections = candidates;
+      }
+    }
+  }
+
+  auto render_sample = [&](QImage& target, const ThreeDMeshProjection& sample_projection) {
+    // Shadow follows the projected front face, so it stays attached in 3D.
+    const QPainterPath projected_path = BuildProjectedPath(contours, local_path.fillRule(),
+                                                           sample_projection, media_width, media_height,
+                                                           front_z);
+    if (!projected_path.isEmpty()) {
+      DrawTextShadowTo(target, timecode, projected_path);
+    }
+    RenderMeshToImage(target, mesh, sample_projection, media_width, media_height,
+                      specular, shininess);
+  };
+
+  if (sample_projections.isEmpty()) {
+    render_sample(img, projection);
+  } else {
+    img.fill(Qt::transparent);
+    QImage accumulated(img.size(), QImage::Format_RGBA8888_Premultiplied);
+    accumulated.fill(Qt::transparent);
+    QImage sample_image(img.size(), QImage::Format_RGBA8888_Premultiplied);
+    const double sample_weight = 1.0 / double(sample_projections.size());
+
+    QPainter accumulator(&accumulated);
+    accumulator.setCompositionMode(QPainter::CompositionMode_Plus);
+    for (int i = 0; i < sample_projections.size(); i++) {
+      sample_image.fill(Qt::transparent);
+      render_sample(sample_image, sample_projections.at(i));
+      accumulator.setOpacity(sample_weight);
+      accumulator.drawImage(0, 0, sample_image);
+    }
+    accumulator.end();
+    img = accumulated;
+  }
 }
