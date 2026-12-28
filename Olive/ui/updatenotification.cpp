@@ -18,6 +18,7 @@
 #include <QProcess>
 #include <QProgressDialog>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStatusBar>
@@ -43,6 +44,70 @@ QString clean_version(QString version) {
     }
   }
   return version;
+}
+
+QString markdown_inline(QString text) {
+  text.replace(QRegularExpression(QStringLiteral("\\*\\*(.+?)\\*\\*")), QStringLiteral("<b>\\1</b>"));
+  text.replace(QRegularExpression(QStringLiteral("__(.+?)__")), QStringLiteral("<b>\\1</b>"));
+  text.replace(QRegularExpression(QStringLiteral("\\*([^*\\n]+)\\*")), QStringLiteral("<i>\\1</i>"));
+  text.replace(QRegularExpression(QStringLiteral("`([^`\\n]+)`")), QStringLiteral("<code>\\1</code>"));
+  text.replace(QRegularExpression(QStringLiteral("\\[([^\\]]+)\\]\\(([^)\\s]+)\\)")),
+               QStringLiteral("<a href=\"\\2\">\\1</a>"));
+  return text;
+}
+
+QString markdown_to_html(const QString& markdown) {
+  const QStringList lines = markdown.toHtmlEscaped().split('\n');
+  QString html;
+  QString list_tag;
+
+  auto close_list = [&html, &list_tag]() {
+    if (!list_tag.isEmpty()) {
+      html += QStringLiteral("</%1>").arg(list_tag);
+      list_tag.clear();
+    }
+  };
+
+  for (int i = 0; i < lines.size(); i++) {
+    QString line = lines.at(i);
+    if (line.endsWith('\r')) {
+      line.chop(1);
+    }
+    const QString trimmed = line.trimmed();
+    if (trimmed.isEmpty()) {
+      close_list();
+      continue;
+    }
+
+    const QRegularExpressionMatch heading = QRegularExpression(QStringLiteral("^(#{1,6})\\s+(.+)$"))
+        .match(trimmed);
+    if (heading.hasMatch()) {
+      close_list();
+      html += QStringLiteral("<p><b>%1</b></p>").arg(markdown_inline(heading.captured(2)));
+      continue;
+    }
+
+    const QRegularExpressionMatch bullet = QRegularExpression(QStringLiteral("^\\s*[-*+]\\s+(.+)$"))
+        .match(line);
+    const QRegularExpressionMatch numbered = QRegularExpression(QStringLiteral("^\\s*\\d+[.)]\\s+(.+)$"))
+        .match(line);
+    if (bullet.hasMatch() || numbered.hasMatch()) {
+      const QString tag = bullet.hasMatch() ? QStringLiteral("ul") : QStringLiteral("ol");
+      if (list_tag != tag) {
+        close_list();
+        html += QStringLiteral("<%1>").arg(tag);
+        list_tag = tag;
+      }
+      const QString item = bullet.hasMatch() ? bullet.captured(1) : numbered.captured(1);
+      html += QStringLiteral("<li>%1</li>").arg(markdown_inline(item));
+      continue;
+    }
+
+    close_list();
+    html += QStringLiteral("<p>%1</p>").arg(markdown_inline(trimmed));
+  }
+  close_list();
+  return html;
 }
 
 bool is_installed_build() {
@@ -375,7 +440,8 @@ void UpdateNotification::handle_release(QNetworkReply* reply, bool user_initiate
   if (!asset_url.isEmpty() && checksum_url.isEmpty()) {
     details += "\n\n" + tr("This release has no SHA-256 checksum file, so automatic update is disabled.");
   }
-  box.setInformativeText(details);
+  box.setTextFormat(Qt::RichText);
+  box.setInformativeText(markdown_to_html(details));
 
   QPushButton* install_button = nullptr;
   if (!asset_url.isEmpty() && !checksum_url.isEmpty()) {
