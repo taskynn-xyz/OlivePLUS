@@ -167,45 +167,6 @@ jobs:
           path: OlivePLUS-linux-x64.tar.gz
           if-no-files-found: error
 
-  macos:
-    name: macOS (Qt 5, FFmpeg 4.4)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install dependencies
-        run: |
-          brew install qt@5 ffmpeg@4 frei0r freetype pkg-config
-          brew unlink qt 2>/dev/null || true
-
-      - name: Configure
-        run: |
-          PREFIXES="$(brew --prefix qt@5);$(brew --prefix ffmpeg@4);$(brew --prefix frei0r);$(brew --prefix freetype)"
-          cmake -S Olive -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$PREFIXES" \
-            -DFFMPEG_ROOT="$(brew --prefix ffmpeg@4)"
-
-      - name: Build
-        run: cmake --build build
-
-      - name: Package
-        run: bash Olive/packaging/macos/package.sh OlivePLUS-macos.zip
-
-      - name: Verify packaged macOS archive
-        run: |
-          set -euo pipefail
-          rm -rf "$RUNNER_TEMP/package"
-          mkdir -p "$RUNNER_TEMP/package"
-          unzip -q OlivePLUS-macos.zip -d "$RUNNER_TEMP/package"
-          bash Olive/packaging/macos/verify.sh "$RUNNER_TEMP/package/OlivePLUS.app"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: OlivePLUS-macos
-          path: OlivePLUS-macos.zip
-          if-no-files-found: error
-
   verify-linux:
     name: Verify packaged Linux build
     needs: linux
@@ -276,7 +237,7 @@ jobs:
   release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, verify-linux, macos]
+    needs: [windows, verify-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -304,14 +265,14 @@ jobs:
           set -euo pipefail
           rm -f dist/SHA256SUMS.txt
           cd dist
-          for asset in OlivePLUS-windows-x64-setup.exe OlivePLUS-windows-x64.zip OlivePLUS-linux-x64.tar.gz OlivePLUS-macos.zip; do
+          for asset in OlivePLUS-windows-x64-setup.exe OlivePLUS-windows-x64.zip OlivePLUS-linux-x64.tar.gz; do
             if [ ! -f "$asset" ]; then
               echo "ERROR: Missing release asset: $asset"
               exit 1
             fi
           done
           sha256sum OlivePLUS-windows-x64-setup.exe OlivePLUS-windows-x64.zip \
-            OlivePLUS-linux-x64.tar.gz OlivePLUS-macos.zip > SHA256SUMS.txt
+            OlivePLUS-linux-x64.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
 
@@ -324,5 +285,6 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/* --title "OlivePLUS ${TAG#v}" --generate-notes
+            gh release create "$TAG" dist/* --title "OlivePLUS ${TAG#v}" --generate-notes \
+              --notes "macOS is not included in this release. Only Windows and Linux packages are published."
           fi
