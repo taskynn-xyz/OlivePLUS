@@ -6,10 +6,10 @@ Unicode True
 !include "x64.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.2.2"
+  !define APP_VERSION "1.2.3"
 !endif
 !ifndef APP_VERSION_QUAD
-  !define APP_VERSION_QUAD "1.2.2.0"
+  !define APP_VERSION_QUAD "1.2.3.0"
 !endif
 !ifndef STAGE_DIR
   !define STAGE_DIR "stage\OlivePLUS"

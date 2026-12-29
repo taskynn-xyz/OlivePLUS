@@ -12,15 +12,22 @@ code { font-family: Consolas, monospace; }
 </head>
 <body>
 
-<h1>OlivePLUS 1.2.2</h1>
+<h1>OlivePLUS 1.2.3</h1>
 <p style="color:#666; margin-top:0;">December 2026 - Changes compared to vanilla Olive 0.1.2</p>
 
 <p>OlivePLUS is a fork of <b>Olive 0.1.2</b>, the last release of the original Olive non-linear
-video editor. Everything listed below is new or changed in OlivePLUS 1.2.2 (followed by the 1.2.1,
-1.2.0, 1.1.2, 1.1.1, 1.1, 1.0.2 and 1.0.1 sections); the upstream 0.1.2 feature set (timeline, project/media
+video editor. Everything listed below is new or changed in OlivePLUS 1.2.3 (followed by the 1.2.2,
+1.2.1, 1.2.0, 1.1.2, 1.1.1, 1.1, 1.0.2 and 1.0.1 sections); the upstream 0.1.2 feature set (timeline, project/media
 handling, transitions, the original effects, export to FFmpeg formats) is still there underneath.</p>
 
 <!-- whats-new-start -->
+<h2>Fixes in 1.2.3 (December 2026)</h2>
+<ul>
+  <li><b>Linux sequence crash</b> - opening or creating a sequence no longer crashes the render
+      thread. The offscreen render surface now uses the viewer context format, and the render
+      thread checks that its OpenGL context is current before drawing.</li>
+</ul>
+
 <h2>Fixes in 1.2.2 (December 2026)</h2>
 <ul>
   <li><b>Elastic easing</b> - Amplitude now controls only the bounce. Zero keeps a smooth ease-out

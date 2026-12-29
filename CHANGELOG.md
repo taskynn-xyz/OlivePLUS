@@ -4,6 +4,14 @@ Release summary for OlivePLUS. The in-app copy of the full list lives in **Help 
 (`Olive/changelog/changelog.html`), and the implementation notes in **Help → Build Notes**
 (`Olive/changelog/buildnotes.txt`).
 
+## 1.2.3 — December 2026
+
+### Fixes
+
+- **Linux sequence crash** — opening or creating a sequence no longer crashes the render thread.
+  The offscreen render surface now uses the viewer context format, and the render thread checks
+  that its OpenGL context is current before drawing.
+
 ## 1.2.2 — December 2026
 
 ### Fixes and improvements

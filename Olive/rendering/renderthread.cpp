@@ -50,7 +50,6 @@ RenderThread::RenderThread() :
   texture_failed(false),
   running(true)
 {
-  surface.create();
 }
 
 RenderThread::~RenderThread() {
@@ -70,9 +69,7 @@ void RenderThread::run() {
     queued = false;
 
     if (share_ctx != nullptr) {
-      if (ctx != nullptr) {
-        ctx->makeCurrent(&surface);
-
+      if (ctx != nullptr && surface.isValid() && ctx->makeCurrent(&surface)) {
         // if the sequence size or the preview resolution has changed, we'll need to reinitialize the textures
         if (qMax(1, seq->width/divider) != tex_width || qMax(1, seq->height/divider) != tex_height) {
           delete_buffers();
@@ -117,6 +114,9 @@ void RenderThread::run() {
         front_buffer_switcher = !front_buffer_switcher;
 
         emit ready();
+      } else {
+        // Never touch GL without a current context: the function table is null and the first GL call crashes.
+        texture_failed = true;
       }
     }
   }
@@ -289,11 +289,25 @@ void RenderThread::start_render(QOpenGLContext *share,
   if (share != nullptr && (ctx == nullptr || ctx->shareContext() != share_ctx)) {
     share_ctx = share;
     delete_ctx();
+
+    // The viewer context has multisampling removed by QOpenGLWidget (it renders to an FBO),
+    // so the offscreen surface must use that same format. A mismatched surface makes
+    // makeCurrent() fail on X11 and leaves QOpenGLContext::functions() uninitialized.
+    surface.destroy();
+    surface.setFormat(share_ctx->format());
+    surface.create();
+
     ctx = new QOpenGLContext();
     ctx->setFormat(share_ctx->format());
     ctx->setShareContext(share_ctx);
-    ctx->create();
-    ctx->moveToThread(this);
+    if (ctx->create()) {
+      ctx->moveToThread(this);
+    } else {
+      qWarning() << "RenderThread: Could not create an OpenGL context";
+      delete ctx;
+      ctx = nullptr;
+      share_ctx = nullptr;
+    }
   }
 
   save_fn = save;
