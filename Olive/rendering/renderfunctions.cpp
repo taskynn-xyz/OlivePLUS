@@ -1259,7 +1259,8 @@ GLuint olive::rendering::compose_sequence(ComposeSequenceParams &params) {
             c->Cache(playhead,
                      (params.viewer != nullptr && !params.viewer->playing),
                      params.nests,
-                     params.playback_speed);
+                     params.playback_speed,
+                     params.wait_for_mutexes);
 
           }
         }

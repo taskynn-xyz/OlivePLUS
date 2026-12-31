@@ -160,7 +160,7 @@ public:
    *
    * The current playback speed (controlled by Shuttle Left/Stop/Right)
    */
-  void Cache(long playhead, bool scrubbing, QVector<Clip*>& nests, int playback_speed);
+  void Cache(long playhead, bool scrubbing, QVector<Clip*>& nests, int playback_speed, bool wait_for_audio = false);
 
   /**
    * @brief Retrieve frame requested by Cache()
@@ -582,6 +582,19 @@ private:
    * @brief Internal function using the Cacher's known information to determine whether this media is playing in reverse
    */
   bool IsReversed();
+
+  /**
+   * @brief Signal that the current audio mixing cycle has finished
+   *
+   * Called by the cacher thread at the end of CacheAudioWorker(). A synchronous audio
+   * Cache() call (export) waits for this instead of only waiting for the cycle to start.
+   */
+  void FinishAudioCycle();
+
+  /**
+   * @brief True when an audio mixing cycle has completed and a waiting Cache() may return
+   */
+  bool audio_cycle_finished_;
 };
 
 #endif // CACHER_H

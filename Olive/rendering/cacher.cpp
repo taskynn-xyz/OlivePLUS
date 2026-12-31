@@ -437,7 +437,11 @@ void Cacher::CacheAudioWorker() {
 
       audio_write_lock.unlock();
 
-      if (audio_reset_) return;
+      if (audio_reset_) {
+        FinishAudioCycle();
+        WakeAudioWakeObject();
+        return;
+      }
 
       if (scrubbing_) {
         if (audio_thread != nullptr) audio_thread->notifyReceiver();
@@ -461,6 +465,7 @@ void Cacher::CacheAudioWorker() {
   }
 
   // If there's a QObject waiting for audio to be rendered, wake it now
+  FinishAudioCycle();
   WakeAudioWakeObject();
 }
 
@@ -847,6 +852,14 @@ void Cacher::WakeMainThread()
   main_thread_lock_.unlock();
 }
 
+void Cacher::FinishAudioCycle()
+{
+  main_thread_lock_.lock();
+  audio_cycle_finished_ = true;
+  main_thread_wait_.wakeAll();
+  main_thread_lock_.unlock();
+}
+
 Cacher::Cacher(Clip* c) :
   clip(c),
   frame_(nullptr),
@@ -855,6 +868,7 @@ Cacher::Cacher(Clip* c) :
   opts(nullptr),
   filter_graph(nullptr),
   codecCtx(nullptr),
+  audio_cycle_finished_(false),
   is_valid_state_(false)
 {}
 
@@ -864,6 +878,7 @@ void Cacher::OpenWorker() {
   // set some defaults for the audio cacher
   if (clip->track() >= 0) {
     audio_reset_ = false;
+    audio_cycle_finished_ = false;
     frame_sample_index_ = -1;
     audio_buffer_write = 0;
   }
@@ -1196,12 +1211,18 @@ void Cacher::Open()
   start((clip->track() < 0) ? QThread::HighPriority : QThread::TimeCriticalPriority);
 }
 
-void Cacher::Cache(long playhead, bool scrubbing, QVector<Clip*>& nests, int playback_speed)
+void Cacher::Cache(long playhead, bool scrubbing, QVector<Clip*>& nests, int playback_speed, bool wait_for_audio)
 {
 
   if (!is_valid_state_) {
     return;
   }
+
+  // Audio mixed for export must be complete before this call returns: the exporter reads
+  // the shared audio buffer right after it. If the exporter reads before the samples are
+  // written, the cacher skips its decoded samples to catch up, which makes the exported
+  // audio run ahead of the video (it sounds sped up).
+  const bool sync_audio = wait_for_audio && clip->track() >= 0;
 
   if (clip->media_stream() != nullptr
       && queue_.size() > 0
@@ -1218,7 +1239,7 @@ void Cacher::Cache(long playhead, bool scrubbing, QVector<Clip*>& nests, int pla
 
   bool wait_for_cacher_to_respond = true;
 
-  if (clip->media() != nullptr) {
+  if (clip->media() != nullptr && !sync_audio) {
     // see if we already have this frame
     retrieve_lock_.lock();
     queue_.lock();
@@ -1250,13 +1271,25 @@ void Cacher::Cache(long playhead, bool scrubbing, QVector<Clip*>& nests, int pla
     main_thread_lock_.lock();
   }
 
+  if (sync_audio) {
+    audio_cycle_finished_ = false;
+  }
+
   // wake up cacher
   wait_cond_.wakeAll();
 
   // if not, wait for cacher to respond
   if (wait_for_cacher_to_respond) {
-    interrupt_ = true;
-    main_thread_wait_.wait(&main_thread_lock_, 2000);
+    if (sync_audio) {
+      // Wait for the whole mixing cycle, not only for the cacher thread to wake up.
+      while (!audio_cycle_finished_ && caching_ && is_valid_state_) {
+        main_thread_wait_.wait(&main_thread_lock_, 1000);
+      }
+      audio_cycle_finished_ = false;
+    } else {
+      interrupt_ = true;
+      main_thread_wait_.wait(&main_thread_lock_, 2000);
+    }
   }
 
   if (wait_for_cacher_to_respond) {

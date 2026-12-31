@@ -200,7 +200,7 @@ public:
 
   // playback functions
   void Open();
-  void Cache(long playhead, bool scrubbing, QVector<Clip*> &nests, int playback_speed);
+  void Cache(long playhead, bool scrubbing, QVector<Clip*> &nests, int playback_speed, bool wait_for_audio = false);
   bool Retrieve();
   bool ReadSourceFrameAt(long playhead, std::vector<unsigned char>& rgba_topdown,
                          int& width, int& height);

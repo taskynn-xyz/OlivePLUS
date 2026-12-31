@@ -12,15 +12,24 @@ code { font-family: Consolas, monospace; }
 </head>
 <body>
 
-<h1>OlivePLUS 1.2.3</h1>
+<h1>OlivePLUS 1.2.4</h1>
 <p style="color:#666; margin-top:0;">December 2026 - Changes compared to vanilla Olive 0.1.2</p>
 
 <p>OlivePLUS is a fork of <b>Olive 0.1.2</b>, the last release of the original Olive non-linear
-video editor. Everything listed below is new or changed in OlivePLUS 1.2.3 (followed by the 1.2.2,
-1.2.1, 1.2.0, 1.1.2, 1.1.1, 1.1, 1.0.2 and 1.0.1 sections); the upstream 0.1.2 feature set (timeline, project/media
+video editor. Everything listed below is new or changed in OlivePLUS 1.2.4 (followed by the 1.2.3,
+1.2.2, 1.2.1, 1.2.0, 1.1.2, 1.1.1, 1.1, 1.0.2 and 1.0.1 sections); the upstream 0.1.2 feature set (timeline, project/media
 handling, transitions, the original effects, export to FFmpeg formats) is still there underneath.</p>
 
 <!-- whats-new-start -->
+<h2>Fixes in 1.2.4 (December 2026)</h2>
+<ul>
+  <li><b>Exported audio speed</b> - exported audio no longer runs ahead of the video when rendering
+      at high bitrate. Export now waits for every audio track to finish mixing each frame, and the
+      audio output thread no longer reads the shared audio buffer during export.</li>
+  <li><b>Loading screen</b> - opening a project now shows the loading progress window until the
+      sequence is ready, so the empty timeline no longer looks like the sequence is gone.</li>
+</ul>
+
 <h2>Fixes in 1.2.3 (December 2026)</h2>
 <ul>
   <li><b>Linux sequence crash</b> - opening or creating a sequence no longer crashes the render

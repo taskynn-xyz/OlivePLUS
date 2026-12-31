@@ -625,8 +625,8 @@ bool Clip::IsOpen()
   return open_;
 }
 
-void Clip::Cache(long playhead, bool scrubbing, QVector<Clip*>& nests, int playback_speed) {
-  cacher.Cache(playhead, scrubbing, nests, playback_speed);
+void Clip::Cache(long playhead, bool scrubbing, QVector<Clip*>& nests, int playback_speed, bool wait_for_audio) {
+  cacher.Cache(playhead, scrubbing, nests, playback_speed, wait_for_audio);
   cacher_frame = playhead;
 }
 

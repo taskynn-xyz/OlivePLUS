@@ -187,16 +187,19 @@ void OliveGlobal::LoadProject(const QString &fn, bool autorecovery)
 
   panel_project->DisconnectFilterToModel();
 
-  LoadDialog ld(olive::MainWindow);
-
-  ld.open();
+  // Keep the loading screen alive until the load finishes. A stack dialog would be
+  // destroyed as soon as this function returns, so the user would only see the cleared
+  // project (no sequence, empty timeline) with no sign that loading is still running.
+  LoadDialog* ld = new LoadDialog(olive::MainWindow);
+  ld->open();
 
   LoadThread* lt = new LoadThread(fn, autorecovery);
-  connect(&ld, SIGNAL(cancel()), lt, SLOT(cancel()));
-  connect(lt, SIGNAL(success()), &ld, SLOT(accept()));
-  connect(lt, SIGNAL(error()), &ld, SLOT(reject()));
+  connect(ld, SIGNAL(cancel()), lt, SLOT(cancel()));
+  connect(lt, SIGNAL(success()), ld, SLOT(accept()));
+  connect(lt, SIGNAL(error()), ld, SLOT(reject()));
   connect(lt, SIGNAL(error()), this, SLOT(new_project()));
-  connect(lt, SIGNAL(report_progress(int)), &ld, SLOT(setValue(int)));
+  connect(lt, SIGNAL(report_progress(int)), ld, SLOT(setValue(int)));
+  connect(ld, SIGNAL(finished(int)), ld, SLOT(deleteLater()));
   lt->start();
 
   panel_project->ConnectFilterToModel();

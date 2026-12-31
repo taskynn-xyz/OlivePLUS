@@ -567,10 +567,10 @@ void ExportThread::Export()
     // Start timing how long this frame will take
     frame_start_time = QDateTime::currentMSecsSinceEpoch();
 
-    // If we're exporting audio, run compose_audio() which will write mixed audio to the internal audio buffer
+    // If we're exporting audio, run compose_audio() which will write mixed audio to the internal audio buffer.
+    // compose_audio() returns only after every active audio clip has mixed its samples for this
+    // frame, so the buffer holds the samples the encoder reads below.
     if (params_.audio_enabled) {
-      waiting_for_audio_ = true;
-      SetAudioWakeObject(this);
       olive::rendering::compose_audio(nullptr, olive::ActiveSequence.get(), 1, true);
     }
 
@@ -633,10 +633,6 @@ void ExportThread::Export()
 
     // If we're exporting audio, copy audio from the buffer into an AVFrame for encoding
     if (params_.audio_enabled) {
-
-      if (waiting_for_audio_ && !interrupt_) {
-        waitCond.wait(&mutex);
-      }
 
       // Make sure nothing is writing while we're retrieving
       audio_write_lock.lock();
@@ -809,6 +805,11 @@ void ExportThread::run() {
 
   // Seek to the first frame we're exporting
   panel_sequence_viewer->seek(params_.start_frame);
+
+  // seek() marks audio scrubbing, which lets the audio output thread read from the shared audio
+  // buffer while we export. Stop that so the exporter is the only reader of the buffer.
+  audio_scrub = false;
+  clear_audio_ibuffer();
 
   // Lock mutex (used for thread synchronizations)
   mutex.lock();

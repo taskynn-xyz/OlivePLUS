@@ -4,6 +4,17 @@ Release summary for OlivePLUS. The in-app copy of the full list lives in **Help 
 (`Olive/changelog/changelog.html`), and the implementation notes in **Help → Build Notes**
 (`Olive/changelog/buildnotes.txt`).
 
+## 1.2.4 — December 2026
+
+### Fixes and improvements
+
+- **Exported audio speed** — exported audio no longer runs ahead of the video when rendering at
+  high bitrate. Export now waits for every audio track to finish mixing each frame, and the audio
+  output thread no longer reads the shared audio buffer during export.
+- **Loading screen** — opening a project now shows the loading progress window until the sequence
+  is ready, so the empty timeline no longer looks like the sequence is gone.
+- **Packages** — Windows and Linux only. macOS is not included for now.
+
 ## 1.2.3 — December 2026
 
 ### Fixes

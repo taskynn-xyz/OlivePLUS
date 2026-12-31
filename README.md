@@ -7,7 +7,7 @@
 
   
   OlivePLUS is a community fork of [Olive 0.1.2](https://github.com/olive-editor/olive), the open-source non-linear video editor.
-Current version: **OlivePLUS 1.2.3 | Alpha** (December 2026).
+Current version: **OlivePLUS 1.2.4 | Alpha** (December 2026).
 
 ## What's different from Olive 0.1.2
 
@@ -35,7 +35,7 @@ cmake ../Olive
 cmake --build . -j
 ```
 
-Prebuilt Windows, Linux and macOS packages are produced by the GitHub Actions workflow in `.github/workflows/build.yml`. Pushing a version tag such as `v1.2.3` publishes the Windows installer and zip, the Linux tar.gz and the macOS zip with all Qt/FFmpeg dependencies and a `SHA256SUMS.txt` file. Help > Check for Updates uses these packages to update the application on all three platforms.
+Prebuilt Windows and Linux packages are produced by the GitHub Actions workflow in `.github/workflows/build.yml`. Pushing a version tag such as `v1.2.4` publishes the Windows installer and zip and the Linux tar.gz with all Qt/FFmpeg dependencies and a `SHA256SUMS.txt` file. macOS is not built for now. Help > Check for Updates uses these packages to update the application.
 
 ## Licence
 

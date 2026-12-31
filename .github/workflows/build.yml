@@ -14,7 +14,7 @@ env:
   # Olive 0.1.2 only compiles against FFmpeg 4.x (it still uses the
   # pre-5.0 channel-layout API), so every job pins FFmpeg 4.4.
   FFMPEG_VERSION: "4.4"
-  APP_VERSION: "1.2.3"
+  APP_VERSION: "1.2.4"
 
 jobs:
   windows:
