@@ -282,9 +282,18 @@ jobs:
         run: |
           set -euo pipefail
           TAG="$GITHUB_REF_NAME"
+          VER="${TAG#v}"
+          {
+            echo "macOS is not included in this release. Only Windows and Linux packages are published."
+            echo
+            echo "### Changes in ${VER}"
+            echo
+            awk -v ver="$VER" '$0 ~ "^## " ver " " {p=1; next} p && /^## / {p=0} p' CHANGELOG.md | tr -d '\r'
+          } > release_notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes-file release_notes.md
           else
-            gh release create "$TAG" dist/* --title "OlivePLUS ${TAG#v}" --generate-notes \
-              --notes "macOS is not included in this release. Only Windows and Linux packages are published."
+            gh release create "$TAG" dist/* --title "OlivePLUS ${VER}" \
+              --notes-file release_notes.md
           fi
